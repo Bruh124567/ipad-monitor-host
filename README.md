@@ -11,6 +11,7 @@ Windows host software and virtual display driver for turning an iPad into a wire
 - [Repository Structure](#repository-structure)
 - [Host startup and Windows tests](docs/host-startup.md)
 - [Build & Setup Guide](#build--setup-guide)
+  - [Run a GitHub Actions build](#run-a-github-actions-build)
   - [Prerequisites](#prerequisites)
   - [1. Build `ipad_host` (USB Link & Test Streamer)](#1-build-ipad_host-usb-link--test-streamer)
   - [2. Build `IpadMonitorIdd` (Virtual Display Driver)](#2-build-ipadmonitoridd-virtual-display-driver)
@@ -66,6 +67,19 @@ ipad-monitor-host/
 ---
 
 ## Build & Setup Guide
+
+### Run a GitHub Actions build
+
+1. In GitHub, open **Actions → Windows build and tests** and select a successful push or manual run for a commit you trust.
+2. Under **Artifacts**, download **ipad-monitor-windows-x64-release**. Extract the entire ZIP into a new folder on the Windows x64 test PC. Keep the directory structure intact so the host can find `vdctl.exe` and the driver setup files.
+3. If the adapter is already installed, you can skip the build and signing tools. For a first installation, follow [DRIVER.md, section 0](DRIVER.md#0-one-time-setup-administrator-powershell). The ZIP includes the unsigned driver DLL, INF and setup scripts. Local test signing still requires the SDK and WDK tools.
+4. Open regular PowerShell in the extracted folder and run the host. See [Start the host](#start-the-host) for the install prompt and [Prerequisites](#prerequisites) for the Apple service and iPad app.
+
+```powershell
+.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+```
+
+The [Windows workflow](.github/workflows/windows.yml) builds x64 Release on pushes, pull requests and manual runs. It runs [all five startup tests](docs/host-startup.md#what-the-tests-cover), then launches the staged host and chooses **Q** at the setup prompt. CI never signs or installs the driver. Successful pushes and manual runs publish the ZIP for 30 days.
 
 ### Prerequisites
 

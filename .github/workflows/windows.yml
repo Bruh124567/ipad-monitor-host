@@ -1,0 +1,83 @@
+name: Windows build and tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 Release
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure host and tests
+        run: >-
+          cmake -S . -B build -G "Visual Studio 18 2026" -A x64
+          -DBUILD_TESTING=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build host and tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Run startup unit and process tests
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+      # tools/vdctl/build contains a CMake cache from another machine.
+      - name: Configure vdctl in a clean directory
+        run: >-
+          cmake -S tools/vdctl -B out/vdctl -G "Visual Studio 18 2026" -A x64
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build vdctl
+        run: cmake --build out/vdctl --config Release --parallel
+
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+        with:
+          msbuild-architecture: x64
+
+      - name: Restore matching Windows SDK and WDK
+        run: >-
+          nuget install .github/ci/packages.config -OutputDirectory .github/ci/packages
+          -ExcludeVersion -NonInteractive -Source https://api.nuget.org/v3/index.json
+
+      - name: Build unsigned virtual display driver
+        run: >-
+          msbuild driver/IpadMonitorIdd.vcxproj /p:Configuration=Release /p:Platform=x64
+          /p:DirectoryBuildPropsPath="$PWD\.github\ci\driver.props"
+          /p:KitsRoot="$PWD\.github\ci\packages\Microsoft.Windows.WDK.x64\c\"
+          /p:WindowsTargetPlatformVersion=10.0.28000.0
+
+      - name: Stage the test PC layout
+        run: |
+          New-Item -ItemType Directory -Path out/bundle/build/Release, out/bundle/tools/vdctl/build/Release, out/bundle/driver/build/x64/Release | Out-Null
+          Copy-Item build/Release/ipad_host.exe out/bundle/build/Release/
+          Copy-Item out/vdctl/Release/vdctl.exe out/bundle/tools/vdctl/build/Release/
+          Copy-Item driver/build/x64/Release/IpadMonitorIdd.dll out/bundle/driver/build/x64/Release/
+          Copy-Item driver/IpadMonitorIdd.inf, driver/install-from-host.ps1, driver/package-and-sign.ps1 out/bundle/driver/
+          Copy-Item README.md, DRIVER.md, LICENSE out/bundle/
+
+      - name: Check packaged host and vdctl without installing the driver
+        timeout-minutes: 1
+        run: |
+          # A clean runner has no adapter. Reaching the setup prompt validates vdctl.
+          'Q' | & ./out/bundle/build/Release/ipad_host.exe
+
+      - name: Upload Windows test build
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-monitor-windows-x64-release
+          path: out/bundle/
+          if-no-files-found: error
+          retention-days: 30
