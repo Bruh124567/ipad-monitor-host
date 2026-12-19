@@ -19,6 +19,7 @@
 
 #include "net.h"
 #include "protocol.h"
+#include "startup.h"
 #include "usbmux.h"
 
 namespace {
@@ -262,6 +263,12 @@ int main(int argc, char** argv) {
     _getch();
     CloseHandle(instanceLock);
     return 1;
+  }
+
+  const StartupResult startup = checkStartupPrerequisites();
+  if (startup != StartupResult::Ready) {
+    CloseHandle(instanceLock);
+    return startup == StartupResult::Quit ? 0 : 1;
   }
 
   timeBeginPeriod(1);  // finer sleep granularity for frame pacing

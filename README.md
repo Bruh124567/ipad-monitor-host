@@ -2,13 +2,14 @@
 
 Windows host software and virtual display driver for turning an iPad into a wired external monitor over USB.
 
-> **Current Project Status:** This repository currently implements the foundational building blocks in two separate parts—a **USB link + test-pattern streamer** (`ipad_host`) and a **UMDF 2 / IddCx virtual display driver** (`IpadMonitorIdd` + `vdctl`). Desktop capture (e.g., DXGI Desktop Duplication), hardware video encoding, and wiring the virtual monitor's frames into the USB stream are planned for the next stage.
+> **Current project status** — `ipad_host` requires a working `IpadMonitorIdd` adapter and `vdctl.exe` before it starts USB discovery. The host still streams a test pattern, so you can run it without creating a virtual monitor. Desktop capture and hardware video encoding are planned.
 
 ---
 
 ## Table of Contents
 
 - [Repository Structure](#repository-structure)
+- [Host startup and Windows tests](docs/host-startup.md)
 - [Build & Setup Guide](#build--setup-guide)
   - [Prerequisites](#prerequisites)
   - [1. Build `ipad_host` (USB Link & Test Streamer)](#1-build-ipad_host-usb-link--test-streamer)
@@ -30,21 +31,29 @@ Windows host software and virtual display driver for turning an iPad into a wire
 
 ```text
 ipad-monitor-host/
-├── CMakeLists.txt               # Builds ipad_host.exe (C++17, Winsock2, WinMM)
+├── CMakeLists.txt               # Builds ipad_host.exe (C++17, Winsock2, WinMM, SetupAPI, Shell32)
 ├── DRIVER.md                    # Quick-start guide specifically for the virtual display driver
 ├── LICENSE                      # GNU GPL v3
 ├── common/
 │   └── ipad_idd_ioctl.h         # Shared device interface GUID, IOCTL codes, and ABI structs
+├── docs/
+│   ├── host-startup.md          # Startup behavior, Windows tests and troubleshooting
+│   └── plan/                    # Implementation plans
 ├── src/
 │   ├── main.cpp                 # Single-instance guard, Session, test-pattern renderer, CLI loop
+│   ├── startup.h / startup.cpp  # Driver detection, vdctl status checks and interactive setup
+│   ├── startup_internal.h       # Startup operations and deadlines shared with tests
 │   ├── protocol.h               # Binary wire framing, Reader/Writer, message structs
 │   ├── net.h                    # Winsock sendAll/recvAll helpers and TCP_NODELAY
 │   ├── usbmux.h / usbmux.cpp    # Apple Mobile Device Service (usbmuxd) device watcher & tunnel
 │   └── plist.h                  # Minimal XML plist key/value parser for usbmuxd messages
+├── tests/
+│   └── startup_tests.cpp        # Startup unit tests and Windows child-process test
 ├── driver/
 │   ├── IpadMonitorIdd.vcxproj   # MSBuild project targeting UMDF 2.31 + IddCx 1.4 (x64)
 │   ├── IpadMonitorIdd.inf       # INF configuring IndirectKmd upper filter & WUDFRd reflector
 │   ├── package-and-sign.ps1     # Creates local test cert, Inf2Cat catalog, and signs driver package
+│   ├── install-from-host.ps1    # Runs signing and vdctl install in one elevated process
 │   └── src/
 │       ├── Driver.h / Driver.cpp# WDF/IddCx callbacks, D3D11 device, SwapChainProcessor, IOCTLs
 │       └── Edid.h               # Dynamic 128-byte EDID 1.4 block generator
@@ -77,6 +86,8 @@ ipad-monitor-host/
 
 ### 1. Build `ipad_host` (USB Link & Test Streamer)
 
+You can [run the startup tests](docs/host-startup.md#run-the-tests-on-windows) before installing the driver or connecting an iPad.
+
 From the repository root:
 
 ```powershell
@@ -84,20 +95,7 @@ cmake -B build -G "Visual Studio 18 2026" -A x64
 cmake --build build --config Release
 ```
 
-*(If you use Visual Studio's built-in CMake integration or Ninja from a Developer PowerShell, opening the root folder directly also builds `ipad_host.exe`.)*
-
-Run the test streamer (all flags are optional):
-
-```powershell
-.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
-```
-
-- Valid ranges enforced by `parseArgs`: width `64..4096`, height `64..4096`, fps `1..120`.
-- Interactive keyboard controls while running:
-  - `t` — toggle Touch feature flag
-  - `a` — toggle Audio feature flag
-  - `o` — toggle Overlay feature flag
-  - `q` — quit immediately
+Keep the executable in `build\<configuration>\` or `build\` for a single-configuration generator such as Ninja. The host locates the repository from its executable path, so you can launch it from another working directory. Complete steps 2 and 3 before the first run. If the driver is already installed, you can skip step 2.
 
 ---
 
@@ -118,20 +116,35 @@ This outputs `driver\build\x64\Release\IpadMonitorIdd.dll`.
 ### 3. Build `vdctl` (Driver Control CLI)
 
 ```powershell
-cd tools\vdctl
-cmake -B build -G "Visual Studio 18 2026" -A x64
-cmake --build build --config Release
+cmake -S tools\vdctl -B tools\vdctl\build -G "Visual Studio 18 2026" -A x64
+cmake --build tools\vdctl\build --config Release
 ```
 
-> **Note:** If `tools\vdctl\build\` contains an existing `CMakeCache.txt` generated on another machine/path, delete `tools\vdctl\build\` first before running `cmake -B build`.
+> **Note:** If `tools\vdctl\build\` contains a `CMakeCache.txt` generated on another machine or at another path, move the old build directory aside before configuring.
 
-This outputs `tools\vdctl\build\Release\vdctl.exe`.
+The host uses the first `vdctl.exe` it finds under `tools\vdctl\build\`. It checks `Release\`, `RelWithDebInfo\`, `Debug\`, `MinSizeRel\` and finally the build directory itself. A build outside `Release\` produces a warning and startup continues. If the selected file is corrupt, inaccessible or gives an unrecognized status response, fix or rebuild that copy before trying again.
 
 ---
 
 ### 4. Sign, Install & Test the Virtual Monitor
 
-Run the following commands from an **Administrator PowerShell** at the repository root (see also [DRIVER.md](DRIVER.md)):
+#### Start the host
+
+After configuring test signing, run the host from a regular PowerShell window. All three stream settings are optional.
+
+```powershell
+.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+```
+
+If Windows has no `Root\IpadMonitorIdd` device and `vdctl` passes validation, enter **I** to install or **Q** to quit. Install checks for the Release x64 driver DLL, INF and setup scripts before requesting UAC approval. The elevated helper runs `driver\package-and-sign.ps1` and then the selected `vdctl.exe install` with `driver\package\IpadMonitorIdd.inf`. The signing script may create a test certificate and trust it in the computer's **Trusted Root Certification Authorities** and **Trusted Publishers** stores. Only approve setup from a checkout you trust.
+
+The original host checks `vdctl status` at every startup and after installation. USB discovery starts as soon as the command succeeds with `adapter ready: yes`. `virtual monitor: none` is valid. The host retries transient failures once a second for up to 10 seconds, with a maximum of 3 seconds per command. If the adapter stays unavailable, run `vdctl restart` as administrator and then `vdctl status`. The status command works with or without elevation. See [DRIVER.md, sections 0–2](DRIVER.md) for recovery steps.
+
+Width and height each accept `64..4096`, and fps accepts `1..120`. While streaming, use `t` for Touch, `a` for Audio, `o` for Overlay and `q` to quit.
+
+#### Manual installation and optional monitor controls
+
+To install manually, run steps 1 and 2 below from **Administrator PowerShell** at the repository root. Skip them if the host installed the driver. Step 3 lets you try a virtual monitor. Uninstalling in step 4 removes a host prerequisite.
 
 1. **Package and test-sign the driver:**
    ```powershell
@@ -167,7 +180,7 @@ Run the following commands from an **Administrator PowerShell** at the repositor
 
 ### High-Level Architecture
 
-The project is split into two independent subsystems that communicate across OS boundaries:
+The host uses `vdctl` to check the driver before opening the USB link.
 
 ```mermaid
 flowchart LR
@@ -188,6 +201,7 @@ flowchart LR
     end
 
     Host <-->|"usbmuxd plist + raw TCP tunnel"| AppleSvc
+    Host -->|"status / optional setup"| Vdctl
     AppleSvc <-->|"USB Lightning / USB-C"| App
     Vdctl -->|"IOCTL_IPADMON_*"| Wdf
     Wdf <-->|"UMDF / IddCx 1.4"| Driver
@@ -392,7 +406,7 @@ When Windows DWM begins rendering onto the virtual monitor, IddCx calls `IpadMon
 
 ## Known Limitations
 
-- **No desktop capture or compression yet:** `ipad_host` streams a synthetic uncompressed BGRA test pattern (`kFrameRawBgra`), while `IpadMonitorIdd` creates the Windows display and discards rendered swap-chain frames. They are not yet connected.
+- **No desktop capture or compression yet:** `ipad_host` streams a synthetic uncompressed BGRA test pattern (`kFrameRawBgra`), while `IpadMonitorIdd` creates the Windows display and discards rendered swap-chain frames. Requiring an active virtual monitor is deferred until display capture is implemented.
 - **Single virtual monitor:** `MaxMonitorsSupported` is set to `1`, and `g_mode` in `Driver.cpp` is global rather than per-monitor.
 - **Test-signing required:** Because the driver is self-signed via `package-and-sign.ps1`, Windows must run with `testsigning on` and Secure Boot disabled.
 - **Windows-only:** Depends on Winsock2, WinMM, SetupAPI/NewDev, D3D11/DXGI, and UMDF 2 / IddCx 1.4.
