@@ -50,6 +50,6 @@ Follow the existing short, imperative commit style, such as `Prevent multiple ho
 
 Describe the change, affected components, and manual verification in pull requests. Link relevant issues and include screenshots for visible display changes.
 
-Document every new feature, and/or milestone and put said documentation in 'docs/', also update any previously written documentation if necessary before committing.
+Document every new feature, and/or milestone and put said documentation in `docs/`, also update any previously written documentation if necessary before committing.
 
 Avoid unrelated changes to generated build files and packaged driver binaries.
