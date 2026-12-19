@@ -6,6 +6,8 @@
 - `driver/` contains the UMDF 2 / IddCx virtual display driver, Visual Studio project, and packaging scripts.
 - `common/` contains shared IOCTL definitions used by the driver and control utility.
 - `tools/vdctl/` contains the command-line utility for managing virtual displays.
+- `docs/` contains the project documentation.
+- `docs/plan/` contains the plans for former and future implementations.
 
 Consult `README.md` for architecture and `DRIVER.md` for driver setup. Desktop capture and video encoding remain planned features.
 
@@ -47,5 +49,7 @@ The repository currently has no automated test framework or coverage threshold. 
 Follow the existing short, imperative commit style, such as `Prevent multiple host instances`. Keep commits focused on one logical change.
 
 Describe the change, affected components, and manual verification in pull requests. Link relevant issues and include screenshots for visible display changes.
+
+Document every new feature, and/or milestone and put said documentation in 'docs/', also update any previously written documentation if necessary before committing.
 
 Avoid unrelated changes to generated build files and packaged driver binaries.
