@@ -2,9 +2,11 @@
 
 `ipad_host` checks the virtual display driver before starting USB discovery. You can run the startup tests on a Windows machine before setting up the driver, test signing or an iPad.
 
+GitHub Actions runs the full suite and checks that the packaged host can launch the real `vdctl.exe`. See the [Windows CI/CD guide](ci-cd.md) for build logs, downloads and the scope of the smoke test.
+
 ## Run the tests on Windows
 
-Open **Developer PowerShell for Visual Studio 2026** in `ipad-monitor-host`, the directory containing the host's `CMakeLists.txt`. Use the x64 C++ toolchain, Windows SDK and CMake with the Visual Studio 2026 generator. CTest comes with CMake. No WDK, administrator privileges, external test framework or real `vdctl.exe` is needed.
+Open **Developer PowerShell for Visual Studio 2026** in `ipad-monitor-host`, the directory containing the host's `CMakeLists.txt`. Use the x64 C++ toolchain, Windows SDK and CMake 4.2 or newer for the Visual Studio 2026 generator. CTest comes with CMake. No WDK, administrator privileges, external test framework or real `vdctl.exe` is needed.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DBUILD_TESTING=ON

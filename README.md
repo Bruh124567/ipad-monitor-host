@@ -10,7 +10,9 @@ Windows host software and virtual display driver for turning an iPad into a wire
 
 - [Repository Structure](#repository-structure)
 - [Host startup and Windows tests](docs/host-startup.md)
+- [Windows CI/CD with GitHub Actions](docs/ci-cd.md)
 - [Build & Setup Guide](#build--setup-guide)
+  - [Run a GitHub Actions build](#run-a-github-actions-build)
   - [Prerequisites](#prerequisites)
   - [1. Build `ipad_host` (USB Link & Test Streamer)](#1-build-ipad_host-usb-link--test-streamer)
   - [2. Build `IpadMonitorIdd` (Virtual Display Driver)](#2-build-ipadmonitoridd-virtual-display-driver)
@@ -37,6 +39,7 @@ ipad-monitor-host/
 ├── common/
 │   └── ipad_idd_ioctl.h         # Shared device interface GUID, IOCTL codes, and ABI structs
 ├── docs/
+│   ├── ci-cd.md                 # GitHub Actions, Windows test builds and troubleshooting
 │   ├── host-startup.md          # Startup behavior, Windows tests and troubleshooting
 │   └── plan/                    # Implementation plans
 ├── src/
@@ -67,11 +70,24 @@ ipad-monitor-host/
 
 ## Build & Setup Guide
 
+### Run a GitHub Actions build
+
+1. In GitHub, open **Actions → Windows build and tests** and select a successful push or manual run for a commit you trust.
+2. Under **Artifacts**, download **ipad-monitor-windows-x64-release**. Extract the entire ZIP into a new folder on the Windows x64 test PC. Keep the directory structure intact so the host can find `vdctl.exe` and the driver setup files.
+3. If the adapter is already installed, you can skip the build and signing tools. For a first installation, follow [DRIVER.md, section 0](DRIVER.md#0-one-time-setup-administrator-powershell). The ZIP includes the unsigned driver DLL, INF and setup scripts. Local test signing still requires the SDK and WDK tools.
+4. Open regular PowerShell in the extracted folder and run the host. See [Start the host](#start-the-host) for the install prompt and [Prerequisites](#prerequisites) for the Apple service and iPad app.
+
+```powershell
+.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+```
+
+The [Windows workflow](.github/workflows/windows.yml) builds x64 Release on pushes, pull requests and manual runs. It runs [all five startup tests](docs/host-startup.md#what-the-tests-cover), then launches the staged host and chooses **Q** at the setup prompt. CI never signs or installs the driver. Successful pushes and manual runs publish the ZIP for 30 days. The [CI/CD guide](docs/ci-cd.md) explains how to verify the ZIP, reproduce the build and diagnose failures.
+
 ### Prerequisites
 
 - **OS:** Windows 10 (version 2004 / build 19041 or newer) or Windows 11, **x64**.
 - **Toolchain:**
-  - **Visual Studio 2026** (or VS 2022 with matching toolset/CMake adjustment) with the **Desktop development with C++** workload and **CMake** (`>= 3.20`).
+  - **Visual Studio 2026** with the **Desktop development with C++** workload and **CMake 4.2 or newer** for the [Visual Studio 2026 generator](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html) used below. The CMake projects declare a minimum of 3.20. Other toolchains, such as VS 2022, need a matching generator and toolset.
   - **Windows Driver Kit (WDK)** and matching **Windows SDK** (required only for building and packaging `IpadMonitorIdd`).
 - **For testing the driver locally (Administrator PowerShell):**
   - Disable Secure Boot in firmware/BIOS if enabled, enable test-signed drivers, and reboot:
