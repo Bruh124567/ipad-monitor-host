@@ -53,3 +53,5 @@ Describe the change, affected components, and manual verification in pull reques
 Document every new feature, and/or milestone and put said documentation in `docs/`, also update any previously written documentation if necessary before committing.
 
 Avoid unrelated changes to generated build files and packaged driver binaries.
+
+Make sure the local checkout is up-to-date before making any commits.
