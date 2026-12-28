@@ -4,7 +4,7 @@ Touching the picture on the iPad controls Windows as a touchscreen would. A tap 
 
 ## Turning touch on and off
 
-Touch works only while both sides allow it: **Touch input** in the iPad app's settings, and **t** in the host's console. Both start on. Switching it off on either side releases any finger that is held down.
+Touch follows the Touch setting in effect for the connection. Change it with **Touch input** in the iPad app's settings or **t** in the host's console. Switching it off releases any finger that is held down.
 
 ## Which display receives touches
 
