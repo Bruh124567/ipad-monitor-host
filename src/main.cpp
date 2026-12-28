@@ -131,6 +131,9 @@ class Session {
       } else if (h.channel == proto::kTouch && h.type == proto::kTouchContacts) {
         std::vector<proto::TouchContact> contacts;
         if (proto::decodeTouchContacts(body.data(), body.size(), contacts)) touch_.submit(std::move(contacts));
+      } else if (h.channel == proto::kTouch && h.type == proto::kPointerInput) {
+        proto::PointerInput input;
+        if (proto::decodePointerInput(body.data(), body.size(), input)) touch_.submit(input);
       } else if (h.channel == proto::kTelemetry && h.type == proto::kDeviceStatus) {
         proto::DeviceStatus st;
         if (proto::decodeDeviceStatus(body.data(), body.size(), st)) {

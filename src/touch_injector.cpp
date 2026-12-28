@@ -120,11 +120,11 @@ void TouchInjector::setEnabled(bool enabled) {
   cv_.notify_one();
 }
 
-void TouchInjector::submit(std::vector<proto::TouchContact> contacts) {
+void TouchInjector::enqueue(Message message) {
   {
     std::lock_guard<std::mutex> lk(mu_);
     if (!enabled_) return;
-    queue_.push_back(std::move(contacts));
+    queue_.push_back(std::move(message));
   }
   cv_.notify_one();
 }
@@ -152,19 +152,28 @@ void TouchInjector::run() {
     if (cancel_) {  // the queue holds only messages from after the switch, if any
       cancel_ = false;
       lk.unlock();
-      inject(state_.cancelAll());
+      releaseAll();
       lk.lock();
       continue;
     }
-    const std::vector<proto::TouchContact> contacts = std::move(queue_.front());
+    const Message message = std::move(queue_.front());
     queue_.pop_front();
     lk.unlock();
-    // The layout is looked up once per gesture, so a finger never jumps between displays.
-    if (state_.active() || resolveDisplay(display)) inject(state_.apply(contacts, display));
+    if (const auto* pointer = std::get_if<proto::PointerInput>(&message)) {
+      movePointer(*pointer);
+    } else if (state_.active() || resolveDisplay(display)) {
+      // The layout is looked up once per gesture, so a finger never jumps between displays.
+      inject(state_.apply(std::get<std::vector<proto::TouchContact>>(message), display));
+    }
     lk.lock();
   }
   lk.unlock();
+  releaseAll();
+}
+
+void TouchInjector::releaseAll() {
   inject(state_.cancelAll());
+  if (buttons_ != 0) movePointer({});
 }
 
 bool TouchInjector::resolveDisplay(DisplayRect& out) {
@@ -189,6 +198,38 @@ bool TouchInjector::resolveDisplay(DisplayRect& out) {
                 "        desktop onto it, or use --touch-display primary to try touch on the main display.\n");
   }
   return false;
+}
+
+void TouchInjector::movePointer(const proto::PointerInput& input) {
+  std::vector<INPUT> events;
+  const auto add = [&events](DWORD flags, LONG dx, LONG dy, int data) {
+    INPUT event{};
+    event.type = INPUT_MOUSE;
+    event.mi.dx = dx;
+    event.mi.dy = dy;
+    event.mi.mouseData = static_cast<DWORD>(data);
+    event.mi.dwFlags = flags;
+    events.push_back(event);
+  };
+  // Injected buttons are physical ones, so undo the "switch primary and secondary buttons" setting.
+  const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+  const auto button = [&](uint8_t bit, bool left) {
+    if (((input.buttons ^ buttons_) & bit) == 0) return;
+    const bool down = (input.buttons & bit) != 0;
+    if (left != swapped) add(down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP, 0, 0, 0);
+    else add(down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP, 0, 0, 0);
+  };
+  if (input.dx != 0 || input.dy != 0) add(MOUSEEVENTF_MOVE, input.dx, input.dy, 0);
+  button(proto::kButtonPrimary, true);
+  button(proto::kButtonSecondary, false);
+  if (input.wheelY != 0) add(MOUSEEVENTF_WHEEL, 0, 0, input.wheelY);
+  if (input.wheelX != 0) add(MOUSEEVENTF_HWHEEL, 0, 0, input.wheelX);
+  buttons_ = input.buttons;
+  if (events.empty()) return;
+  if (SendInput(static_cast<UINT>(events.size()), events.data(), sizeof(INPUT)) != events.size() && !warnedPointer_) {
+    warnedPointer_ = true;
+    std::printf("\n[touch] Windows rejected pointer input (error %lu)\n", GetLastError());
+  }
 }
 
 void TouchInjector::inject(const std::vector<InjectedContact>& frame) {

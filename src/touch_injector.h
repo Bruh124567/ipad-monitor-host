@@ -1,4 +1,4 @@
-// Injects the iPad's touches into Windows as touch input on one display.
+// Injects the iPad's input into Windows: touches on one display, or pointer movement in Trackpad mode.
 #pragma once
 
 #include <winsock2.h>
@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "protocol.h"
@@ -34,19 +35,25 @@ class TouchInjector {
   // virtual display. Takes effect at the next gesture.
   void setDisplay(const std::wstring& gdiDeviceName);
 
-  // Starts off. Switching off cancels every finger that is down.
+  // Starts off. Switching off cancels every finger that is down and releases held buttons.
   void setEnabled(bool enabled);
 
-  void submit(std::vector<proto::TouchContact> contacts);
+  void submit(std::vector<proto::TouchContact> contacts) { enqueue(std::move(contacts)); }
+  void submit(const proto::PointerInput& input) { enqueue(input); }
 
  private:
+  using Message = std::variant<std::vector<proto::TouchContact>, proto::PointerInput>;
+
+  void enqueue(Message message);
   void run();
   bool resolveDisplay(DisplayRect& out);
   void inject(const std::vector<InjectedContact>& frame);
+  void movePointer(const proto::PointerInput& input);
+  void releaseAll();
 
   std::mutex mu_;
   std::condition_variable cv_;
-  std::deque<std::vector<proto::TouchContact>> queue_;
+  std::deque<Message> queue_;
   std::wstring displayName_;
   bool enabled_ = false;
   bool cancel_ = false;
@@ -54,8 +61,10 @@ class TouchInjector {
 
   // Worker thread only.
   TouchState state_;
+  uint8_t buttons_ = 0;
   bool warnedNoDisplay_ = false;
   bool warnedInjection_ = false;
+  bool warnedPointer_ = false;
 
   std::thread worker_;
 };

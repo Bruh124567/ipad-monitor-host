@@ -48,6 +48,15 @@ void decoding() {
   CHECK(rejected(12, 2));  // the same finger twice
   CHECK(!proto::decodeTouchContacts(good.data(), good.size() - 1, out));
   CHECK(!proto::decodeTouchContacts(good.data(), 0, out));
+
+  // Also the iPad app's bytes: 5 right, 3 up, 240 wheel units down, primary button held.
+  std::vector<uint8_t> pointer = {5, 0, 0xFD, 0xFF, 0, 0, 0x10, 0xFF, 1, 0, 0, 0};
+  proto::PointerInput input;
+  CHECK(proto::decodePointerInput(pointer.data(), pointer.size(), input));
+  CHECK(input.dx == 5 && input.dy == -3 && input.wheelX == 0 && input.wheelY == -240 && input.buttons == 1);
+  CHECK(!proto::decodePointerInput(pointer.data(), pointer.size() - 1, input));
+  pointer[8] = 4;  // unknown button
+  CHECK(!proto::decodePointerInput(pointer.data(), pointer.size(), input));
 }
 
 void mapping() {
@@ -92,6 +101,11 @@ struct Received {
   int downs = 0;
   int ups = 0;
   bool canceled = false;
+  int leftDowns = 0;
+  int leftUps = 0;
+  int rightUps = 0;
+  int wheel = 0;
+  int wheelX = 0;
   POINT at{};
 };
 
@@ -108,6 +122,13 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
       received->canceled = (info.pointerFlags & POINTER_FLAG_CANCELED) != 0;
     }
     return 0;
+  }
+  if (received) {
+    if (message == WM_LBUTTONDOWN) ++received->leftDowns;
+    if (message == WM_LBUTTONUP) ++received->leftUps;
+    if (message == WM_RBUTTONUP) ++received->rightUps;
+    if (message == WM_MOUSEWHEEL) received->wheel += GET_WHEEL_DELTA_WPARAM(wParam);
+    if (message == WM_MOUSEHWHEEL) received->wheelX += GET_WHEEL_DELTA_WPARAM(wParam);
   }
   return DefWindowProcW(window, message, wParam, lParam);
 }
@@ -166,6 +187,29 @@ void injection() {
   injector.setEnabled(false);
   CHECK(pumpUntil(3000, [&] { return received.ups == 2; }));
   CHECK(received.canceled);
+
+  // Trackpad mode. Windows applies the pointer speed, so check only the direction of movement.
+  injector.setEnabled(true);
+  SetForegroundWindow(window);
+  CHECK(SetCursorPos(width / 2, height / 2));
+  received = {};
+  injector.submit(proto::PointerInput{20, -10, 0, 0, 0});
+  POINT cursor{};
+  CHECK(pumpUntil(3000, [&] { return GetCursorPos(&cursor) && cursor.x > width / 2 && cursor.y < height / 2; }));
+  injector.submit(proto::PointerInput{0, 0, 0, 0, proto::kButtonPrimary});
+  injector.submit(proto::PointerInput{});
+  CHECK(pumpUntil(3000, [&] { return received.leftDowns == 1 && received.leftUps == 1; }));
+  injector.submit(proto::PointerInput{0, 0, 0, 0, proto::kButtonSecondary});
+  injector.submit(proto::PointerInput{});
+  CHECK(pumpUntil(3000, [&] { return received.rightUps == 1; }));
+  injector.submit(proto::PointerInput{0, 0, 30, -240, 0});
+  CHECK(pumpUntil(3000, [&] { return received.wheel == -240 && received.wheelX == 30; }));
+
+  // Switching touch off in the middle of a drag releases the button.
+  injector.submit(proto::PointerInput{0, 0, 0, 0, proto::kButtonPrimary});
+  CHECK(pumpUntil(3000, [&] { return received.leftDowns == 2; }));
+  injector.setEnabled(false);
+  CHECK(pumpUntil(3000, [&] { return received.leftUps == 2; }));
   DestroyWindow(window);
 }
 
