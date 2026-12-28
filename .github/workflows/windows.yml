@@ -33,6 +33,14 @@ jobs:
       - name: Run startup unit and process tests
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
+      - name: TEMP probe recording
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          ./build/Release/video_tests.exe encoder
+          ./build/Release/ipad_host.exe --monitor primary --record probe.h264
+          Get-ChildItem probe.h264
+
       # tools/vdctl/build contains a CMake cache from another machine.
       - name: Configure vdctl in a clean directory
         run: >-
