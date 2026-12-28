@@ -46,11 +46,13 @@ if(BUILD_TESTING)
 
   add_executable(video_tests tests/video_tests.cpp)
   target_link_libraries(video_tests PRIVATE host_video)
-  foreach(group IN ITEMS protocol size annexb cursor)
+  foreach(group IN ITEMS protocol size annexb cursor convert)
     add_test(NAME video.${group} COMMAND video_tests ${group})
     set_tests_properties(video.${group} PROPERTIES LABELS unit TIMEOUT 15)
   endforeach()
-  # Exit code 77 means that this PC has no usable encoder.
-  add_test(NAME video.encoder COMMAND video_tests encoder)
-  set_tests_properties(video.encoder PROPERTIES LABELS integration TIMEOUT 60 SKIP_RETURN_CODE 77)
+  # Exit code 77 means that this PC has no usable encoder or display.
+  foreach(group IN ITEMS encoder capture)
+    add_test(NAME video.${group} COMMAND video_tests ${group})
+    set_tests_properties(video.${group} PROPERTIES LABELS integration TIMEOUT 60 SKIP_RETURN_CODE 77)
+  endforeach()
 endif()

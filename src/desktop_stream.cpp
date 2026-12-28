@@ -196,6 +196,11 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
     if (redraw) {
       if (!havePicture) {
         hr = processor.open(capturer.device(), capturer.textureSize(), size, capturer.rotation(), config_.fps);
+        if (FAILED(hr) && !encoder->isHardware()) {
+          std::printf("\n[video] no video support in the graphics driver; converting on the CPU, which is slow\n");
+          processor.openOnCpu(capturer.device(), capturer.textureSize(), size, capturer.rotation());
+          hr = S_OK;
+        }
         if (FAILED(hr)) {
           problem(describe("[video] this GPU can't convert the desktop to video", hr));
           return wait(2000) ? Outcome::Restart : Outcome::Stopped;

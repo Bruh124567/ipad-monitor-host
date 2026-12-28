@@ -33,13 +33,15 @@ jobs:
       - name: Run startup unit and process tests
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
-      - name: TEMP probe recording
-        continue-on-error: true
-        timeout-minutes: 2
+      - name: TEMP keep a recording
         run: |
           ./build/Release/video_tests.exe encoder
-          ./build/Release/ipad_host.exe --monitor primary --record probe.h264
-          Get-ChildItem probe.h264
+          Start-Process powershell -ArgumentList '-NoExit','-Command','1..400 | % { Write-Host "line $_" -ForegroundColor Red; Start-Sleep -Milliseconds 50 }'
+          ./build/Release/video_tests.exe capture probe.h264
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: probe
+          path: probe.h264
 
       # tools/vdctl/build contains a CMake cache from another machine.
       - name: Configure vdctl in a clean directory

@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "nv12_convert.h"
+
 using Microsoft::WRL::ComPtr;
 
 HRESULT VideoProcessor::open(ID3D11Device* device, PixelSize source, PixelSize target, Rotation rotation, uint32_t fps) {
@@ -73,7 +75,26 @@ HRESULT VideoProcessor::open(ID3D11Device* device, PixelSize source, PixelSize t
   return S_OK;
 }
 
+void VideoProcessor::openOnCpu(ID3D11Device* device, PixelSize source, PixelSize target, Rotation rotation) {
+  device_ = device;
+  device->GetImmediateContext(context_.ReleaseAndGetAddressOf());
+  source_ = source;
+  target_ = target;
+  rotation_ = rotation;
+  onCpu_ = true;
+  ring_ = {};
+  index_ = 0;
+}
+
 HRESULT VideoProcessor::convert(ID3D11Texture2D* bgra) {
+  if (onCpu_) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    const HRESULT hr = readTexture(bgra, mapped);
+    if (FAILED(hr)) return hr;
+    bgraToNv12(static_cast<const uint8_t*>(mapped.pData), mapped.RowPitch, source_, rotation_, target_, cpuPicture_);
+    context_->Unmap(staging_.Get(), 0);
+    return S_OK;
+  }
   D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc = {};
   desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
   ComPtr<ID3D11VideoProcessorInputView> input;
@@ -88,19 +109,28 @@ HRESULT VideoProcessor::convert(ID3D11Texture2D* bgra) {
   return hr;
 }
 
-HRESULT VideoProcessor::readBack(std::vector<uint8_t>& nv12) {
+// Copies `texture` to the staging texture and maps that. The caller unmaps it.
+HRESULT VideoProcessor::readTexture(ID3D11Texture2D* texture, D3D11_MAPPED_SUBRESOURCE& mapped) {
   if (!staging_) {
     D3D11_TEXTURE2D_DESC desc = {};
-    current()->GetDesc(&desc);
+    texture->GetDesc(&desc);
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &staging_);
     if (FAILED(hr)) return hr;
   }
-  context_->CopyResource(staging_.Get(), current());
+  context_->CopyResource(staging_.Get(), texture);
+  return context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+}
+
+HRESULT VideoProcessor::readBack(std::vector<uint8_t>& nv12) {
+  if (onCpu_) {
+    nv12 = cpuPicture_;
+    return S_OK;
+  }
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  const HRESULT hr = context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  const HRESULT hr = readTexture(current(), mapped);
   if (FAILED(hr)) return hr;
   const size_t width = target_.width, rows = target_.height + target_.height / 2;
   nv12.resize(width * rows);

@@ -34,11 +34,9 @@ struct Config {
   int bitrateMbps = 20;
   std::string monitor = "virtual";
   bool testPattern = false;
-  std::string recordPath;
 };
 
 constexpr int kMaxDesktopFps = 60;
-constexpr int kRecordSeconds = 10;
 
 // Features switched on at the PC. The effective set is (iPad settings) AND (these).
 std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
@@ -368,38 +366,9 @@ bool parseArgs(int argc, char** argv, Config& c) {
     else if (a == "--fps") ok = parseNumber(v, 1, 120, c.fps);
     else if (a == "--bitrate") ok = parseNumber(v, 2, 100, c.bitrateMbps);
     else if (a == "--monitor") { c.monitor = v; ok = isValidMonitorChoice(c.monitor); }
-    else if (a == "--record") { c.recordPath = v; ok = !c.recordPath.empty(); }
     if (!ok) return false;
   }
   return true;
-}
-
-// Writes a few seconds of the encoded display to a file. Needs no iPad, and no driver unless it records the virtual monitor.
-int recordDisplay(const Config& cfg) {
-  std::FILE* file = std::fopen(cfg.recordPath.c_str(), "wb");
-  if (!file) {
-    std::printf("Can't write to %s\n", cfg.recordPath.c_str());
-    return 1;
-  }
-  uint64_t frames = 0, keyframes = 0, bytes = 0;
-  bool written = true;
-  const uint64_t end = nowUs() + kRecordSeconds * 1'000'000ull;
-  DesktopStreamCallbacks callbacks;
-  callbacks.video = [&](const EncodedPacket& packet, PixelSize) {
-    ++frames;
-    keyframes += packet.keyframe ? 1 : 0;
-    bytes += packet.data.size();
-    written = std::fwrite(packet.data.data(), 1, packet.data.size(), file) == packet.data.size();
-    return written;
-  };
-  callbacks.tick = [&] { return !g_shutdown && nowUs() < end; };
-  std::printf("Recording display \"%s\" for %d seconds...\n", cfg.monitor.c_str(), kRecordSeconds);
-  // The screen of a 12.9-inch iPad Pro stands in for the connected iPad.
-  DesktopStream(desktopConfig(cfg, {2732, 2048}, kMaxDesktopFps), callbacks).run();
-  written = std::fclose(file) == 0 && written;
-  std::printf("Recorded %llu pictures (%llu keyframes), %.1f MB, to %s\n", static_cast<unsigned long long>(frames),
-              static_cast<unsigned long long>(keyframes), static_cast<double>(bytes) / 1e6, cfg.recordPath.c_str());
-  return written && keyframes > 0 ? 0 : 1;
 }
 
 }  // namespace
@@ -412,7 +381,6 @@ int main(int argc, char** argv) {
                 "  --bitrate 2-100              video bit rate in Mbps (default 20)\n"
                 "  --width N --height N         largest picture size, 64-4096 (default: the iPad's resolution)\n"
                 "  --fps 1-120                  highest frame rate (default: the iPad's; at most 60 for a display)\n"
-                "  --record FILE.h264           save 10 seconds of the display to a file instead of using an iPad\n"
                 "  --test-pattern               stream colour bars instead of a display\n");
     return 1;
   }
@@ -434,15 +402,6 @@ int main(int argc, char** argv) {
   }
 
   g_finished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!cfg.recordPath.empty()) {
-    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
-    timeBeginPeriod(1);
-    const int code = recordDisplay(cfg);
-    std::fflush(stdout);
-    SetEvent(g_finished);
-    return code;
-  }
-
   const StartupResult startup = checkStartupPrerequisites();
   if (startup != StartupResult::Ready) {
     CloseHandle(instanceLock);

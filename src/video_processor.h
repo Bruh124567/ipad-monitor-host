@@ -16,15 +16,19 @@
 class VideoProcessor {
  public:
   HRESULT open(ID3D11Device* device, PixelSize source, PixelSize target, Rotation rotation, uint32_t fps);
+  // Slow replacement for graphics drivers without a video processor. Pictures only come out of readBack().
+  void openOnCpu(ID3D11Device* device, PixelSize source, PixelSize target, Rotation rotation);
 
   // Converts `bgra` into the next texture of the ring and makes that the current picture.
   HRESULT convert(ID3D11Texture2D* bgra);
-  // The last converted picture.
+  // The last converted picture, or null when converting on the CPU.
   ID3D11Texture2D* current() const { return ring_[index_].Get(); }
   // Copies the current picture to memory: all Y rows, then all UV rows, without padding.
   HRESULT readBack(std::vector<uint8_t>& nv12);
 
  private:
+  HRESULT readTexture(ID3D11Texture2D* texture, D3D11_MAPPED_SUBRESOURCE& mapped);
+
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
   Microsoft::WRL::ComPtr<ID3D11VideoDevice> videoDevice_;
@@ -35,6 +39,10 @@ class VideoProcessor {
   std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 4> ring_;
   std::array<Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView>, 4> views_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
+  PixelSize source_;
   PixelSize target_;
+  Rotation rotation_ = Rotation::None;
+  bool onCpu_ = false;
+  std::vector<uint8_t> cpuPicture_;
   size_t index_ = 0;
 };

@@ -1,16 +1,20 @@
-// Tests for the parts of the video path that need no display, GPU, driver or iPad.
+// Tests for the parts of the video path that need no driver or iPad. The capture test needs a display.
 #include <winsock2.h>
 #include <windows.h>
 #include <objbase.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "annexb.h"
 #include "cursor_image.h"
+#include "desktop_stream.h"
 #include "h264_encoder_mf.h"
+#include "nv12_convert.h"
 #include "protocol.h"
 #include "stream_size.h"
 
@@ -172,6 +176,35 @@ void testCursor() {
   for (size_t i = 3; i < block.size(); ++i) CHECK(block[i] == 0);
 }
 
+void testConvert() {
+  // BT.709 video range values for white, black, red, green and blue.
+  const struct { Bytes bgra; int y, u, v; } colors[] = {
+      {{255, 255, 255, 255}, 235, 128, 128}, {{0, 0, 0, 255}, 16, 128, 128}, {{0, 0, 255, 255}, 63, 102, 240},
+      {{0, 255, 0, 255}, 173, 42, 26},       {{255, 0, 0, 255}, 32, 240, 118}};
+  Bytes out;
+  for (const auto& color : colors) {
+    Bytes picture;
+    for (int i = 0; i < 4; ++i) picture.insert(picture.end(), color.bgra.begin(), color.bgra.end());
+    bgraToNv12(picture.data(), 8, {2, 2}, Rotation::None, {4, 4}, out);
+    CHECK(out.size() == 24);
+    for (size_t i = 0; i < 16; ++i) CHECK(std::abs(out[i] - color.y) <= 1);
+    for (size_t i = 16; i < 24; ++i) CHECK(std::abs(out[i] - (i % 2 ? color.v : color.u)) <= 1);
+  }
+  // A white top left texture corner moves clockwise with the rotation.
+  Bytes corner(4 * 2 * 4, 0);  // 4 x 2 pixels
+  for (size_t y = 0; y < 2; ++y) {
+    for (size_t i = 0; i < 8; ++i) corner[y * 16 + i] = 255;  // left half white
+  }
+  bgraToNv12(corner.data(), 16, {4, 2}, Rotation::None, {4, 2}, out);
+  CHECK(out[0] == 235 && out[3] == 16);
+  bgraToNv12(corner.data(), 16, {4, 2}, Rotation::Cw90, {2, 4}, out);
+  CHECK(out[0] == 235 && out[1] == 235 && out[6] == 16 && out[7] == 16);  // left becomes top
+  bgraToNv12(corner.data(), 16, {4, 2}, Rotation::Cw180, {4, 2}, out);
+  CHECK(out[0] == 16 && out[3] == 235);
+  bgraToNv12(corner.data(), 16, {4, 2}, Rotation::Cw270, {2, 4}, out);
+  CHECK(out[0] == 16 && out[7] == 235);  // left becomes bottom
+}
+
 // Runs moving pictures through Microsoft's software encoder.
 int testEncoder() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -213,18 +246,65 @@ int testEncoder() {
   return 0;
 }
 
+// Streams the main display for a few seconds, optionally to a file that video players can open.
+int testCapture(const char* path) {
+  std::FILE* file = path ? std::fopen(path, "wb") : nullptr;
+  CHECK(!path || file);
+  const auto start = std::chrono::steady_clock::now();
+  const auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+  DesktopStreamConfig config;
+  config.monitor = "primary";
+  config.maxSize = {2732, 2048};
+  DesktopStream* running = nullptr;
+  std::vector<EncodedPacket> packets;
+  bool asked = false;
+  DesktopStreamCallbacks callbacks;
+  callbacks.video = [&](const EncodedPacket& packet, PixelSize) {
+    if (file) std::fwrite(packet.data.data(), 1, packet.data.size(), file);
+    packets.push_back(packet);
+    return true;
+  };
+  callbacks.tick = [&] {
+    if (!asked && elapsed() > 3) {
+      asked = true;
+      running->requestKeyframe();
+    }
+    return elapsed() < 6;
+  };
+  DesktopStream stream(config, callbacks);
+  running = &stream;
+  stream.run();
+  if (file) std::fclose(file);
+  if (packets.empty()) {
+    std::printf("this PC can't capture its display\n");
+    return kSkipped;
+  }
+  int keyframes = 0;
+  for (size_t i = 0; i < packets.size(); ++i) {
+    keyframes += packets[i].keyframe ? 1 : 0;
+    CHECK(i == 0 || packets[i].ptsUs > packets[i - 1].ptsUs);
+  }
+  std::printf("%zu pictures, %d keyframes\n", packets.size(), keyframes);
+  CHECK(packets[0].keyframe);
+  CHECK(keyframes >= 2);       // the first one and the requested one
+  CHECK(packets.size() >= 6);  // a static desktop still repeats twice a second
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string group = argc == 2 ? argv[1] : "";
+  const std::string group = argc >= 2 ? argv[1] : "";
   try {
     if (group == "protocol") testProtocol();
     else if (group == "size") testSize();
     else if (group == "annexb") testAnnexB();
     else if (group == "cursor") testCursor();
+    else if (group == "convert") testConvert();
+    else if (group == "capture") return testCapture(argc > 2 ? argv[2] : nullptr);
     else if (group == "encoder") return testEncoder();
     else {
-      std::fprintf(stderr, "Usage: video_tests protocol|size|annexb|cursor|encoder\n");
+      std::fprintf(stderr, "Usage: video_tests protocol|size|annexb|cursor|convert|encoder|capture [FILE.h264]\n");
       return 2;
     }
   } catch (const std::exception& e) {
