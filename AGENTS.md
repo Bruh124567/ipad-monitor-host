@@ -24,6 +24,14 @@ This restriction does not apply to internal implementation details that have no 
 
 The goal is collaborative design and human-directed development.
 
+### Git Commit Attribution
+
+- Always include me as a co-author on every commit you create.
+- This applies to all repositories, branches, and subagents.
+- Preserve your own co-authorship for transparency.
+- Preserve co-authorship when squashing commits.
+- Ensure all delegated agents follow these instructions.
+
 ## Project Structure & Module Organization
 
 - `src/` contains the Windows host: startup prerequisite checks (`startup.h`, `startup.cpp`, `startup_internal.h`, built into the `host_startup` static library), `usbmuxd` device discovery/tunneling, networking, binary wire protocol, single-instance guard, and test-pattern streaming.
