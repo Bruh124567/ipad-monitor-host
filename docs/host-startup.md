@@ -14,7 +14,7 @@ cmake --build build --config Release --target startup_tests
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
-Expect **five CTest entries** when running the full suite. Four are unit-test groups. The fifth exercises Windows child processes. Each entry contains several checks. All checks stay active in Release builds.
+Expect **five `startup` entries** when running the full suite, next to the [touch tests](touch-input.md#tests). Four are unit-test groups. The fifth exercises Windows child processes. Each entry contains several checks. All checks stay active in Release builds.
 
 To run only the four unit-test groups, use the `unit` label after building.
 
