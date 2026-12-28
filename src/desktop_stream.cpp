@@ -19,6 +19,7 @@
 namespace {
 
 constexpr uint64_t kHeartbeatUs = 500'000;  // repeat a static picture this often
+constexpr uint64_t kPauseAfterUs = 1'000'000;  // shorter gaps, such as a resolution change, are not worth a message
 constexpr uint32_t kMaxWaitMs = 100;        // keeps stop() and tick() responsive
 
 uint64_t nowUs() {
@@ -53,11 +54,16 @@ PixelSize DesktopStream::expectedSize() const {
   return fitStreamSize({config_.virtualMode.width, config_.virtualMode.height}, config_.maxSize);
 }
 
-// Sleeps while keeping the connection alive. Returns false when the stream should end.
-bool DesktopStream::wait(uint32_t ms) {
+// Sleeps while there is nothing to stream, keeping the connection alive and reporting longer pauses. Returns false when
+// the stream should end.
+bool DesktopStream::wait(uint32_t ms, proto::PauseReason reason) {
   const uint64_t end = nowUs() + ms * 1000ull;
   while (!stop_ && callbacks_.tick()) {
     const uint64_t now = nowUs();
+    if (now - lastVideoUs_ >= kPauseAfterUs && reportedPause_ != static_cast<uint32_t>(reason)) {
+      reportedPause_ = static_cast<uint32_t>(reason);
+      if (!callbacks_.paused(reason)) break;
+    }
     if (now >= end) return true;
     std::this_thread::sleep_for(std::chrono::microseconds(std::min<uint64_t>(end - now, kMaxWaitMs * 1000ull)));
   }
@@ -75,13 +81,13 @@ void DesktopStream::problem(const std::string& text) {
 void DesktopStream::run() {
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   {
-    startUs_ = nowUs();
+    startUs_ = lastVideoUs_ = nowUs();
     const bool isVirtual = config_.monitor == "virtual";
     VirtualMonitor monitor;
     bool allowHardware = true;
     while (!stop_) {
       if (isVirtual && !monitor.ensure(config_.virtualMode)) {
-        if (!wait(3000)) break;
+        if (!wait(3000, proto::PauseReason::DisplayInactive)) break;
         continue;
       }
       bool usedHardware = false;
@@ -93,7 +99,7 @@ void DesktopStream::run() {
         allowHardware = false;
         continue;
       }
-      if (!wait(outcome == Outcome::Restart ? 200 : 2000)) break;
+      if (outcome == Outcome::EncoderFailed && !wait(2000, proto::PauseReason::Problem)) break;
     }
   }
   if (SUCCEEDED(com)) CoUninitialize();
@@ -109,7 +115,7 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
                     "          it in Settings > System > Display and choose \"Extend desktop to this display\"."
                   : "[monitor] can't find display \"" + config_.monitor + "\"");
     }
-    if (!wait(200)) return Outcome::Stopped;
+    if (!wait(200, proto::PauseReason::DisplayInactive)) return Outcome::Stopped;
   }
 
   DesktopCapturer capturer;
@@ -117,7 +123,8 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
   if (FAILED(hr)) {
     // Normal for as long as the lock screen or a UAC prompt is showing.
     problem(describe("[video] waiting for the desktop to become available", hr));
-    return wait(500) ? Outcome::Restart : Outcome::Stopped;
+    const bool locked = hr == E_ACCESSDENIED || hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_SESSION_DISCONNECTED;
+    return wait(500, locked ? proto::PauseReason::DesktopLocked : proto::PauseReason::Problem) ? Outcome::Restart : Outcome::Stopped;
   }
   setDisplayName(display.desc.DeviceName);
 
@@ -149,7 +156,10 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
   const auto sendPackets = [&] {
     for (const EncodedPacket& packet : packets) {
       sentKeyframe = sentKeyframe || packet.keyframe;
-      if (sentKeyframe && !callbacks_.video(packet, size)) return false;
+      if (!sentKeyframe) continue;
+      if (!callbacks_.video(packet, size)) return false;
+      lastVideoUs_ = nowUs();
+      reportedPause_ = 0;
     }
     packets.clear();
     return true;
@@ -173,7 +183,9 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
     if (encoder->busy()) timeoutMs = std::min(timeoutMs, 2u);
 
     CaptureUpdate update;
-    if (capturer.acquire(timeoutMs, update) == CaptureResult::Lost) return Outcome::Restart;
+    if (capturer.acquire(timeoutMs, update) == CaptureResult::Lost) {
+      return wait(150, proto::PauseReason::DesktopLocked) ? Outcome::Restart : Outcome::Stopped;
+    }
     now = nowUs();
     if (update.picture || update.pointer) nextFrameUs = std::max(nextFrameUs + periodUs, now + periodUs / 2);
 
@@ -203,7 +215,7 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
         }
         if (FAILED(hr)) {
           problem(describe("[video] this GPU can't convert the desktop to video", hr));
-          return wait(2000) ? Outcome::Restart : Outcome::Stopped;
+          return wait(2000, proto::PauseReason::Problem) ? Outcome::Restart : Outcome::Stopped;
         }
         std::printf("\n[video] streaming %ux%u at up to %u fps, %u Mbps, with %s (%s)\n", size.width, size.height,
                     config_.fps, config_.bitrateBps / 1'000'000, encoder->name().c_str(),
@@ -214,7 +226,7 @@ DesktopStream::Outcome DesktopStream::streamDisplay(bool allowHardware, bool& us
       if (SUCCEEDED(hr) && !encoder->isHardware()) hr = processor.readBack(pixels);
       if (FAILED(hr)) {
         problem(describe("[video] converting the desktop failed", hr));
-        return Outcome::Restart;
+        return wait(500, proto::PauseReason::Problem) ? Outcome::Restart : Outcome::Stopped;
       }
       havePicture = true;
       pointerWasDrawn = drawPointer;

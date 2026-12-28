@@ -26,6 +26,7 @@ struct DesktopStreamCallbacks {
   std::function<bool(const EncodedPacket& packet, PixelSize size)> video;
   std::function<bool(uint32_t shapeId, const CursorImage& image)> pointerShape;
   std::function<bool(const proto::CursorPosition& position)> pointerPosition;
+  std::function<bool(proto::PauseReason reason)> paused;  // ends with the next video packet
   std::function<bool()> tick;  // several times a second, also while there is no picture
 };
 
@@ -49,7 +50,7 @@ class DesktopStream {
   enum class Outcome { Stopped, Restart, EncoderFailed };
 
   Outcome streamDisplay(bool allowHardware, bool& usedHardware);
-  bool wait(uint32_t ms);
+  bool wait(uint32_t ms, proto::PauseReason reason);
   void problem(const std::string& text);
   void setDisplayName(const std::wstring& name);
 
@@ -63,4 +64,6 @@ class DesktopStream {
   uint64_t startUs_ = 0;
   uint64_t lastPtsUs_ = 0;
   uint32_t shapeId_ = 0;
+  uint64_t lastVideoUs_ = 0;
+  uint32_t reportedPause_ = 0;  // the PauseReason sent last, 0 while video is running
 };

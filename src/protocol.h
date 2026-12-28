@@ -31,7 +31,8 @@ enum ControlType : uint16_t {
   kBye = 6,
   kRequestKeyframe = 7,
 };
-enum VideoType : uint16_t { kFrameRawBgra = 1, kFrameH264 = 2 };
+enum VideoType : uint16_t { kFrameRawBgra = 1, kFrameH264 = 2, kVideoPaused = 3 };
+enum class PauseReason : uint32_t { DesktopLocked = 1, DisplayInactive = 2, Problem = 3 };
 enum VideoFrameFlag : uint32_t { kVideoFlagKeyframe = 1u << 0 };
 enum TelemetryType : uint16_t { kDeviceStatus = 1 };
 enum CursorType : uint16_t { kCursorPosition = 1, kCursorShape = 2 };

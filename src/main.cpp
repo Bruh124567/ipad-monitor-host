@@ -256,6 +256,11 @@ class Session {
     callbacks.pointerPosition = [this](const proto::CursorPosition& position) {
       return sendFrame(proto::kCursor, proto::kCursorPosition, 0, proto::encodeCursorPosition(position));
     };
+    callbacks.paused = [this](proto::PauseReason reason) {
+      proto::Writer w;
+      w.u32(static_cast<uint32_t>(reason));
+      return sendFrame(proto::kVideo, proto::kVideoPaused, 0, w.buf);
+    };
     callbacks.tick = [this] { return running_ && sendPingIfDue(); };
     desktop_ = std::make_unique<DesktopStream>(std::move(config), std::move(callbacks));
     rateSinceUs_ = nowUs();

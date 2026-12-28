@@ -52,6 +52,7 @@ void testProtocol() {
         (Bytes{0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0}));
   CHECK(proto::encodeCursorShape(1, 1, 1, -1, 0, {9, 8, 7, 6}) ==
         (Bytes{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 9, 8, 7, 6}));
+  CHECK(proto::kVideoPaused == 3);
 }
 
 bool same(PixelSize a, PixelSize b) { return a.width == b.width && a.height == b.height; }
@@ -264,6 +265,11 @@ int testCapture(const char* path) {
     packets.push_back(packet);
     return true;
   };
+  int pauses = 0;
+  callbacks.paused = [&](proto::PauseReason) {
+    ++pauses;
+    return true;
+  };
   callbacks.tick = [&] {
     if (!asked && elapsed() > 3) {
       asked = true;
@@ -286,6 +292,7 @@ int testCapture(const char* path) {
   }
   std::printf("%zu pictures, %d keyframes\n", packets.size(), keyframes);
   CHECK(packets[0].keyframe);
+  CHECK(pauses == 0);
   CHECK(keyframes >= 2);       // the first one and the requested one
   CHECK(packets.size() >= 6);  // a static desktop still repeats twice a second
   return 0;

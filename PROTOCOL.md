@@ -109,11 +109,28 @@ older app still shows something.
   pictures until a keyframe arrives, and repeats the request at most twice a second. The PC answers with a
   keyframe, usually as the next picture.
 
+### Type 3: VideoPaused
+
+`u32 reason`:
+
+| Reason | Meaning |
+| :--- | :--- |
+| 1 | Windows doesn't let the host see the desktop, usually because of the lock screen or a UAC prompt |
+| 2 | The chosen display is not active, for example because Windows has not been extended onto it |
+| 3 | The PC can't capture or encode the display at the moment and keeps trying |
+
+Treat an unknown reason like 3.
+
+- The PC sends it once when it has had no picture to send for about a second, and again if the reason changes. It can
+  also arrive before the first picture of a connection.
+- The pause ends with the next `FrameH264`, which is a keyframe. There is no separate message for that.
+- The iPad keeps the last picture and hides the pointer while video is paused.
+
 ### Quiet periods
 
 The PC sends a picture when the desktop changes. While nothing changes it repeats the last picture about twice a
-second. During a lock screen or a display change video can stop for longer while `Ping` continues, so the iPad
-keeps showing the last picture and must not treat missing video as a lost connection.
+second, so a still desktop is never reported as paused. `Ping` continues during a pause. Missing video does not
+mean a lost connection.
 
 ## Touch (channel 3)
 
