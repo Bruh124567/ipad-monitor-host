@@ -156,6 +156,23 @@ mean a lost connection.
   cancelled, so `count` 0 releases everything.
 - Sent only while the effective flags include Touch.
 
+### Type 2: PointerInput
+
+Used instead of `TouchContacts` when the iPad is set to work as a trackpad. That is a setting on the iPad only, so it
+has no feature bit. The payload is exactly 12 bytes:
+
+| Offset | Type | Field | Meaning |
+| :--- | :--- | :--- | :--- |
+| 0 | `i16` | dx | Pointer movement to the right. Windows applies the user's pointer speed |
+| 2 | `i16` | dy | Pointer movement down |
+| 4 | `i16` | wheelX | Scrolling in Windows wheel units, 120 per notch. Positive is right |
+| 6 | `i16` | wheelY | Scrolling in Windows wheel units, 120 per notch. Positive is up |
+| 8 | `u8` | buttons | Every button currently held: bit 0 primary, bit 1 secondary |
+| 9 | `u8[3]` | reserved | `0` |
+
+- The PC moves the pointer first, then applies button changes, then scrolls.
+- Sent only while the effective flags include Touch. Switching Touch off or disconnecting releases held buttons.
+
 ## Telemetry (channel 4)
 
 Type 1, DeviceStatus: `u8 battery` (0 to 100, 255 = unknown), `u8 charging` (0 or 1), `u16 fps` (frames actually
