@@ -17,8 +17,9 @@ constexpr uint32_t kMaxPayload = 64u * 1024u * 1024u;
 enum Channel : uint8_t { kControl = 0, kVideo = 1, kAudio = 2, kTouch = 3, kTelemetry = 4 };
 enum ControlType : uint16_t { kHello = 1, kHelloAck = 2, kSettingsUpdate = 3, kPing = 4, kPong = 5, kBye = 6 };
 enum VideoType : uint16_t { kFrameRawBgra = 1 };
-enum TouchType : uint16_t { kTouchContacts = 1 };
+enum TouchType : uint16_t { kTouchContacts = 1, kPointerInput = 2 };
 enum TouchPhase : uint8_t { kTouchDown = 0, kTouchMove = 1, kTouchUp = 2, kTouchCancel = 3 };
+enum PointerButton : uint8_t { kButtonPrimary = 1 << 0, kButtonSecondary = 1 << 1 };
 enum TelemetryType : uint16_t { kDeviceStatus = 1 };
 enum Feature : uint16_t { kFeatureTouch = 1 << 0, kFeatureAudio = 1 << 1, kFeatureOverlay = 1 << 2 };
 constexpr uint8_t kMaxTouches = 10;  // contact ids are 0..9
@@ -166,6 +167,26 @@ inline bool decodeTouchContacts(const uint8_t* p, size_t n, std::vector<TouchCon
     out.push_back(c);
   }
   return r.ok();
+}
+
+// Trackpad mode (iPad -> PC): relative pointer movement, wheel movement in Windows units (120 per
+// notch, positive is right and up) and every button that is held right now.
+struct PointerInput {
+  int16_t dx = 0;
+  int16_t dy = 0;
+  int16_t wheelX = 0;
+  int16_t wheelY = 0;
+  uint8_t buttons = 0;
+};
+
+inline bool decodePointerInput(const uint8_t* p, size_t n, PointerInput& m) {
+  Reader r(p, n);
+  m.dx = static_cast<int16_t>(r.u16());
+  m.dy = static_cast<int16_t>(r.u16());
+  m.wheelX = static_cast<int16_t>(r.u16());
+  m.wheelY = static_cast<int16_t>(r.u16());
+  m.buttons = r.u8();
+  return r.ok() && n == 12 && (m.buttons & ~(kButtonPrimary | kButtonSecondary)) == 0;
 }
 
 }  // namespace proto
