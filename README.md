@@ -334,7 +334,7 @@ sequenceDiagram
    - `kTelemetry / kDeviceStatus` updates the single-line console readout (`battery %`, `(charging)`, `drawing fps`, `round trip ms`).
    - Pressing `t`, `a`, or `o` in `keyLoop()` calls `g_active->toggleFromPc()`, which flips the feature and calls `pushSettings()` (serialized against `senderLoop()` via `sendMu_`), sending `kControl / kSettingsUpdate` (`u16 effectiveFlags`, `u16 0`).
    - When a switch is moved on the iPad while connected, the iPad sends `kControl / kSettingsUpdate` with the full set of features it now wants on in the first `u16`; any later bytes are ignored. The host changes only the touch, audio and overlay bits that differ from the current effective flags, keeps any other bits from `kHello`, and always replies with its own `kSettingsUpdate`.
-   - A connection starts with only the features that are on at both ends. After that the latest switch wins, whichever side it was made on: `t`, `a` and `o` flip what is currently on, even if the feature is off in the iPad's settings, and the iPad can turn a feature back on that the PC turned off. Changes made on the PC are not saved on the iPad.
+   - A connection starts with only the features that are on at both ends. After that the latest switch wins, whichever side it was made on: `t`, `a` and `o` flip what is currently on, even if the feature is off in the iPad's settings, and the iPad can turn a feature back on that the PC turned off. The iPad saves features that the PC turns on as its own setting, but not features that the PC turns off.
    - If either side closes the socket, sends `kBye`, or fails I/O, `running_` is cleared, `shutdown(sock_, SD_BOTH)` wakes the peer thread, and `senderLoop` is joined before returning to the device-connect loop.
 
 ---

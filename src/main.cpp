@@ -37,6 +37,14 @@ constexpr uint16_t kIpadSettings = proto::kFeatureTouch | proto::kFeatureAudio |
 // After that the latest switch wins, whichever side it was made on.
 std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
 
+const char* featureName(uint16_t flag) {
+  switch (flag) {
+    case proto::kFeatureTouch: return "Touch";
+    case proto::kFeatureAudio: return "Audio";
+    default: return "Overlay";
+  }
+}
+
 class Session;
 std::mutex g_activeMu;
 Session* g_active = nullptr;
@@ -131,9 +139,10 @@ class Session {
         proto::Reader r(body.data(), body.size());
         const uint16_t wanted = r.u16();
         if (r.ok()) {
-          applyIpadSettings(wanted);
-          std::printf("\n[ipad] settings changed: touch=%d audio=%d overlay=%d\n", !!(wanted & proto::kFeatureTouch),
-                      !!(wanted & proto::kFeatureAudio), !!(wanted & proto::kFeatureOverlay));
+          const uint16_t changed = applyIpadSettings(wanted);
+          for (uint16_t flag : {proto::kFeatureTouch, proto::kFeatureAudio, proto::kFeatureOverlay}) {
+            if (changed & flag) std::printf("\n[ipad] %s %s\n", featureName(flag), (wanted & flag) ? "ON" : "OFF");
+          }
           pushSettings();
         }
       } else if (h.channel == proto::kTelemetry && h.type == proto::kDeviceStatus) {
@@ -181,11 +190,14 @@ class Session {
 
  private:
   // Takes the full set of features the iPad wants on, and changes only the ones that differ from now.
-  void applyIpadSettings(uint16_t wanted) {
+  // Returns the ones it changed.
+  uint16_t applyIpadSettings(uint16_t wanted) {
     std::lock_guard<std::mutex> lk(settingsMu_);
     const uint16_t current = effectiveFlags();
-    turnOn(static_cast<uint16_t>(wanted & ~current & kIpadSettings));
-    ipadPrefs_ &= static_cast<uint16_t>(~(current & ~wanted & kIpadSettings));
+    const uint16_t changed = static_cast<uint16_t>((wanted ^ current) & kIpadSettings);
+    turnOn(static_cast<uint16_t>(changed & wanted));
+    ipadPrefs_ &= static_cast<uint16_t>(~(changed & current));
+    return changed;
   }
 
   // Switches features on for both sides, so an earlier "off" on either one no longer holds them back.
@@ -258,17 +270,16 @@ void keyLoop() {
   for (;;) {
     const int c = _getch();
     uint16_t flag = 0;
-    const char* name = nullptr;
     switch (c) {
-      case 't': case 'T': flag = proto::kFeatureTouch; name = "Touch"; break;
-      case 'a': case 'A': flag = proto::kFeatureAudio; name = "Audio"; break;
-      case 'o': case 'O': flag = proto::kFeatureOverlay; name = "Overlay"; break;
+      case 't': case 'T': flag = proto::kFeatureTouch; break;
+      case 'a': case 'A': flag = proto::kFeatureAudio; break;
+      case 'o': case 'O': flag = proto::kFeatureOverlay; break;
       case 'q': case 'Q': ExitProcess(0);
       default: continue;
     }
     std::lock_guard<std::mutex> lk(g_activeMu);
     const bool on = g_active ? g_active->toggleFromPc(flag) : !(g_pcFlags.fetch_xor(flag) & flag);
-    std::printf("\n[pc] %s %s\n", name, on ? "ON" : "OFF");
+    std::printf("\n[pc] %s %s\n", featureName(flag), on ? "ON" : "OFF");
   }
 }
 
