@@ -136,9 +136,9 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
-The [root CMake project](../CMakeLists.txt) normally leaves tests disabled. Enabling `BUILD_TESTING` builds `startup_tests.exe` alongside `ipad_host.exe`. Both use the same `host_startup` static library. The Visual Studio generator supports several configurations in one build directory, so CTest's `-C Release` must match the build's `--config Release`.
+The [root CMake project](../CMakeLists.txt) normally leaves tests disabled. Enabling `BUILD_TESTING` builds `startup_tests.exe` and `touch_tests.exe` alongside `ipad_host.exe`. They share the `host_startup` and `host_touch` static libraries with it. The Visual Studio generator supports several configurations in one build directory, so CTest's `-C Release` must match the build's `--config Release`.
 
-The [test runner](../tests/startup_tests.cpp) keeps its checks active in Release. With no label filter, CTest runs all registered tests.
+The test runners ([startup](../tests/startup_tests.cpp), [touch](../tests/touch_tests.cpp)) keep their checks active in Release. With no label filter, CTest runs all registered tests.
 
 | CTest group | Label | Timeout | Main check |
 | --- | --- | --- | --- |
@@ -147,8 +147,12 @@ The [test runner](../tests/startup_tests.cpp) keeps its checks active in Release
 | `startup.setup` | `unit` | 15 s | Simulates device detection, user input and installer outcomes. |
 | `startup.readiness` | `unit` | 15 s | Checks retry timing and deadlines with a simulated clock. |
 | `startup.process` | `integration` | 30 s | Launches a temporary copy of the test binary to check Windows process handling, output capture and timeouts. |
+| `touch.decoding` | `unit` | 15 s | Accepts valid touch messages and rejects malformed ones. |
+| `touch.mapping` | `unit` | 15 s | Maps picture positions to display pixels. |
+| `touch.contacts` | `unit` | 15 s | Tracks fingers going down, moving, lifting and being cancelled. |
+| `touch.injection` | `integration` | 30 s | Injects touches into its own window and checks what Windows delivers. |
 
-Expect five passing entries. `--output-on-failure` prints the failing group's output. `--no-tests=error` fails an empty suite. It does not enforce an exact count. The [startup test guide](host-startup.md#run-the-tests-on-windows) covers running just the unit tests or one failing group.
+Expect nine passing entries. `--output-on-failure` prints the failing group's output. `--no-tests=error` fails an empty suite. It does not enforce an exact count. The [startup test guide](host-startup.md#run-the-tests-on-windows) covers running just the unit tests or one failing group.
 
 ### 2. Build the control utility
 

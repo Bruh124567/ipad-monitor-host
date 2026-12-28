@@ -17,8 +17,12 @@ constexpr uint32_t kMaxPayload = 64u * 1024u * 1024u;
 enum Channel : uint8_t { kControl = 0, kVideo = 1, kAudio = 2, kTouch = 3, kTelemetry = 4 };
 enum ControlType : uint16_t { kHello = 1, kHelloAck = 2, kSettingsUpdate = 3, kPing = 4, kPong = 5, kBye = 6 };
 enum VideoType : uint16_t { kFrameRawBgra = 1 };
+enum TouchType : uint16_t { kTouchContacts = 1, kPointerInput = 2 };
+enum TouchPhase : uint8_t { kTouchDown = 0, kTouchMove = 1, kTouchUp = 2, kTouchCancel = 3 };
+enum PointerButton : uint8_t { kButtonPrimary = 1 << 0, kButtonSecondary = 1 << 1 };
 enum TelemetryType : uint16_t { kDeviceStatus = 1 };
 enum Feature : uint16_t { kFeatureTouch = 1 << 0, kFeatureAudio = 1 << 1, kFeatureOverlay = 1 << 2 };
+constexpr uint8_t kMaxTouches = 10;  // contact ids are 0..9
 constexpr uint16_t kAllFeatures = kFeatureTouch | kFeatureAudio | kFeatureOverlay;
 
 struct Header {
@@ -131,6 +135,58 @@ inline bool decodeDeviceStatus(const uint8_t* p, size_t n, DeviceStatus& s) {
   s.charging = r.u8();
   s.fps = r.u16();
   return r.ok();
+}
+
+// One finger in a kTouchContacts message (iPad -> PC). x and y run 0..65535 across the streamed
+// picture. A message lists every finger that is down plus those that just ended; a finger missing
+// from it is cancelled, so an empty message releases everything.
+struct TouchContact {
+  uint8_t id = 0;
+  uint8_t phase = kTouchCancel;
+  uint16_t x = 0;
+  uint16_t y = 0;
+};
+
+inline bool decodeTouchContacts(const uint8_t* p, size_t n, std::vector<TouchContact>& out) {
+  out.clear();
+  Reader r(p, n);
+  const uint8_t count = r.u8();
+  r.u8();  // reserved
+  r.u16();
+  if (!r.ok() || count > kMaxTouches || n != 4u + 8u * count) return false;
+  uint32_t seen = 0;
+  for (uint8_t i = 0; i < count; ++i) {
+    TouchContact c;
+    c.id = r.u8();
+    c.phase = r.u8();
+    r.u16();  // reserved
+    c.x = r.u16();
+    c.y = r.u16();
+    if (c.id >= kMaxTouches || c.phase > kTouchCancel || (seen & (1u << c.id))) return false;
+    seen |= 1u << c.id;
+    out.push_back(c);
+  }
+  return r.ok();
+}
+
+// Trackpad mode (iPad -> PC): relative pointer movement, wheel movement in Windows units (120 per
+// notch, positive is right and up) and every button that is held right now.
+struct PointerInput {
+  int16_t dx = 0;
+  int16_t dy = 0;
+  int16_t wheelX = 0;
+  int16_t wheelY = 0;
+  uint8_t buttons = 0;
+};
+
+inline bool decodePointerInput(const uint8_t* p, size_t n, PointerInput& m) {
+  Reader r(p, n);
+  m.dx = static_cast<int16_t>(r.u16());
+  m.dy = static_cast<int16_t>(r.u16());
+  m.wheelX = static_cast<int16_t>(r.u16());
+  m.wheelY = static_cast<int16_t>(r.u16());
+  m.buttons = r.u8();
+  return r.ok() && n == 12 && (m.buttons & ~(kButtonPrimary | kButtonSecondary)) == 0;
 }
 
 }  // namespace proto

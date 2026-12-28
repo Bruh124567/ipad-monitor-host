@@ -20,6 +20,7 @@
 #include "net.h"
 #include "protocol.h"
 #include "startup.h"
+#include "touch_injector.h"
 #include "usbmux.h"
 
 namespace {
@@ -28,6 +29,7 @@ struct Config {
   int width = 480;
   int height = 270;
   int fps = 30;
+  bool touchPrimary = false;  // send touches to the main display instead of the iPad Monitor one
 };
 
 // Features switched on at the PC. The effective set is (iPad settings) AND (these).
@@ -75,7 +77,9 @@ void renderPattern(uint8_t* px, int w, int h, uint64_t n) {
 
 class Session {
  public:
-  Session(SOCKET s, const Config& c) : sock_(s), cfg_(c) {}
+  Session(SOCKET s, const Config& c) : sock_(s), cfg_(c) {
+    if (cfg_.touchPrimary) touch_.setDisplay(touch::primaryDisplayName());
+  }
   ~Session() { closesocket(sock_); }
 
   void run() {
@@ -112,6 +116,7 @@ class Session {
     {
       std::lock_guard<std::mutex> lk(g_activeMu);
       g_active = this;
+      touch_.setEnabled((effectiveFlags() & proto::kFeatureTouch) != 0);  // locked: keyLoop may be toggling it
     }
     running_ = true;
     std::thread sender(&Session::senderLoop, this);
@@ -123,6 +128,12 @@ class Session {
         if (r.ok()) rttMs_ = static_cast<double>(nowUs() - sent) / 1000.0;
       } else if (h.channel == proto::kControl && h.type == proto::kBye) {
         break;
+      } else if (h.channel == proto::kTouch && h.type == proto::kTouchContacts) {
+        std::vector<proto::TouchContact> contacts;
+        if (proto::decodeTouchContacts(body.data(), body.size(), contacts)) touch_.submit(std::move(contacts));
+      } else if (h.channel == proto::kTouch && h.type == proto::kPointerInput) {
+        proto::PointerInput input;
+        if (proto::decodePointerInput(body.data(), body.size(), input)) touch_.submit(input);
       } else if (h.channel == proto::kTelemetry && h.type == proto::kDeviceStatus) {
         proto::DeviceStatus st;
         if (proto::decodeDeviceStatus(body.data(), body.size(), st)) {
@@ -137,6 +148,7 @@ class Session {
     }
 
     running_ = false;
+    touch_.setEnabled(false);
     shutdown(sock_, SD_BOTH);
     sender.join();
     std::lock_guard<std::mutex> lk(g_activeMu);
@@ -145,6 +157,7 @@ class Session {
 
   // Tells the iPad which features are now effectively on (called when a PC toggle changes).
   void pushSettings() {
+    touch_.setEnabled((effectiveFlags() & proto::kFeatureTouch) != 0);
     proto::Writer w;
     w.u16(effectiveFlags());
     w.u16(0);
@@ -209,6 +222,7 @@ class Session {
   std::atomic<bool> running_{false};
   std::atomic<double> rttMs_{0.0};
   std::mutex sendMu_;
+  touch::TouchInjector touch_;
 };
 
 void keyLoop() {
@@ -234,6 +248,12 @@ bool parseArgs(int argc, char** argv, Config& c) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (i + 1 >= argc) return false;
+    if (a == "--touch-display") {
+      const std::string display = argv[++i];
+      if (display != "virtual" && display != "primary") return false;
+      c.touchPrimary = display == "primary";
+      continue;
+    }
     const int v = std::atoi(argv[++i]);
     if (a == "--width") c.width = v;
     else if (a == "--height") c.height = v;
@@ -248,7 +268,7 @@ bool parseArgs(int argc, char** argv, Config& c) {
 int main(int argc, char** argv) {
   Config cfg;
   if (!parseArgs(argc, argv, cfg)) {
-    std::printf("Usage: ipad_host [--width 480] [--height 270] [--fps 30]\n");
+    std::printf("Usage: ipad_host [--width 480] [--height 270] [--fps 30] [--touch-display virtual|primary]\n");
     return 1;
   }
   // Held for the life of the process. A second launch sees it and exits.

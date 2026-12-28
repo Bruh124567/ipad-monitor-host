@@ -11,6 +11,7 @@ Windows host software and virtual display driver for turning an iPad into a wire
 - [Repository Structure](#repository-structure)
 - [Host startup and Windows tests](docs/host-startup.md)
 - [Windows CI/CD with GitHub Actions](docs/ci-cd.md)
+- [Touch input](docs/touch-input.md)
 - [Build & Setup Guide](#build--setup-guide)
   - [Run a GitHub Actions build](#run-a-github-actions-build)
   - [Prerequisites](#prerequisites)
@@ -41,17 +42,21 @@ ipad-monitor-host/
 ├── docs/
 │   ├── ci-cd.md                 # GitHub Actions, Windows test builds and troubleshooting
 │   ├── host-startup.md          # Startup behavior, Windows tests and troubleshooting
+│   ├── touch-input.md           # Touch behavior, display choice, tests and limits
 │   └── plan/                    # Implementation plans
 ├── src/
 │   ├── main.cpp                 # Single-instance guard, Session, test-pattern renderer, CLI loop
 │   ├── startup.h / startup.cpp  # Driver detection, vdctl status checks and interactive setup
 │   ├── startup_internal.h       # Startup operations and deadlines shared with tests
 │   ├── protocol.h               # Binary wire framing, Reader/Writer, message structs
+│   ├── touch_state.h            # Finger tracking and position mapping
+│   ├── touch_injector.h / .cpp  # Display lookup and Windows touch injection
 │   ├── net.h                    # Winsock sendAll/recvAll helpers and TCP_NODELAY
 │   ├── usbmux.h / usbmux.cpp    # Apple Mobile Device Service (usbmuxd) device watcher & tunnel
 │   └── plist.h                  # Minimal XML plist key/value parser for usbmuxd messages
 ├── tests/
-│   └── startup_tests.cpp        # Startup unit tests and Windows child-process test
+│   ├── startup_tests.cpp        # Startup unit tests and Windows child-process test
+│   └── touch_tests.cpp          # Touch unit tests and Windows injection test
 ├── driver/
 │   ├── IpadMonitorIdd.vcxproj   # MSBuild project targeting UMDF 2.31 + IddCx 1.4 (x64)
 │   ├── IpadMonitorIdd.inf       # INF configuring IndirectKmd upper filter & WUDFRd reflector
@@ -81,7 +86,7 @@ ipad-monitor-host/
 .\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
 ```
 
-The [Windows workflow](.github/workflows/windows.yml) builds x64 Release on pushes, pull requests and manual runs. It runs [all five startup tests](docs/host-startup.md#what-the-tests-cover), then launches the staged host and chooses **Q** at the setup prompt. CI never signs or installs the driver. Successful pushes and manual runs publish the ZIP for 30 days. The [CI/CD guide](docs/ci-cd.md) explains how to verify the ZIP, reproduce the build and diagnose failures.
+The [Windows workflow](.github/workflows/windows.yml) builds x64 Release on pushes, pull requests and manual runs. It runs [the startup tests](docs/host-startup.md#what-the-tests-cover) and [touch tests](docs/touch-input.md#tests), then launches the staged host and chooses **Q** at the setup prompt. CI never signs or installs the driver. Successful pushes and manual runs publish the ZIP for 30 days. The [CI/CD guide](docs/ci-cd.md) explains how to verify the ZIP, reproduce the build and diagnose failures.
 
 ### Prerequisites
 
@@ -156,7 +161,7 @@ If Windows has no `Root\IpadMonitorIdd` device and `vdctl` passes validation, en
 
 The original host checks `vdctl status` at every startup and after installation. USB discovery starts as soon as the command succeeds with `adapter ready: yes`. `virtual monitor: none` is valid. The host retries transient failures once a second for up to 10 seconds, with a maximum of 3 seconds per command. If the adapter stays unavailable, run `vdctl restart` as administrator and then `vdctl status`. The status command works with or without elevation. See [DRIVER.md, sections 0–2](DRIVER.md) for recovery steps.
 
-Width and height each accept `64..4096`, and fps accepts `1..120`. While streaming, use `t` for Touch, `a` for Audio, `o` for Overlay and `q` to quit.
+Width and height each accept `64..4096`, and fps accepts `1..120`. While streaming, use `t` for Touch, `a` for Audio, `o` for Overlay and `q` to quit. Touches on the iPad go to the iPad Monitor display, or to the main one with `--touch-display primary`. See [Touch input](docs/touch-input.md).
 
 #### Manual installation and optional monitor controls
 
@@ -307,6 +312,7 @@ sequenceDiagram
         end
     and Receiver Loop (Session::run)
         iPad-->>PC: Control / kPong (echoed u64 timestamp -> RTT ms)
+        iPad-->>PC: Touch / kTouchContacts (fingers on the picture)
         iPad-->>PC: Telemetry / kDeviceStatus (battery %, charging, drawn fps)
     and Keyboard Thread (keyLoop)
         PC->>iPad: Control / kSettingsUpdate (new effectiveFlags on t/a/o key)
