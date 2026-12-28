@@ -34,7 +34,7 @@ struct Config {
 constexpr uint16_t kIpadSettings = proto::kFeatureTouch | proto::kFeatureAudio | proto::kFeatureOverlay;
 
 // Features switched on at the PC. A connection starts with (iPad settings) AND (these).
-// After that the latest switch wins, whichever side it was made on.
+// After that the latest switch wins, whichever side it was made on. They go back to on when it ends.
 std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
 
 const char* featureName(uint16_t flag) {
@@ -163,6 +163,9 @@ class Session {
     sender.join();
     std::lock_guard<std::mutex> lk(g_activeMu);
     g_active = nullptr;
+    // The iPad saves the state this connection ended with. Forget the PC's switches, so one that was off
+    // here can't undo a setting changed on the iPad before the next connection.
+    g_pcFlags |= kIpadSettings;
   }
 
   // Flips a feature from the PC, turning it on even if it is off on the iPad. Returns true if it is now on.
