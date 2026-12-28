@@ -308,6 +308,8 @@ sequenceDiagram
     and Receiver Loop (Session::run)
         iPad-->>PC: Control / kPong (echoed u64 timestamp -> RTT ms)
         iPad-->>PC: Telemetry / kDeviceStatus (battery %, charging, drawn fps)
+        iPad->>PC: Control / kSettingsUpdate (features the iPad wants on)
+        PC->>iPad: Control / kSettingsUpdate (new effectiveFlags)
     and Keyboard Thread (keyLoop)
         PC->>iPad: Control / kSettingsUpdate (new effectiveFlags on t/a/o key)
     end
@@ -330,7 +332,9 @@ sequenceDiagram
 3. **Keepalive, Telemetry & Live Toggles:**
    - Every `> 2,000,000 µs` (2 s), `senderLoop()` sends `kControl / kPing` with `nowUs()`. When `kControl / kPong` returns the echoed `uint64_t`, `Session::run()` computes `rttMs_`.
    - `kTelemetry / kDeviceStatus` updates the single-line console readout (`battery %`, `(charging)`, `drawing fps`, `round trip ms`).
-   - Pressing `t`, `a`, or `o` in `keyLoop()` atomically flips the corresponding bit in `g_pcFlags` and calls `g_active->pushSettings()` (serialized against `senderLoop()` via `sendMu_`), sending `kControl / kSettingsUpdate` (`u16 effectiveFlags`, `u16 0`).
+   - Pressing `t`, `a`, or `o` in `keyLoop()` calls `g_active->toggleFromPc()`, which flips the feature and calls `pushSettings()` (serialized against `senderLoop()` via `sendMu_`), sending `kControl / kSettingsUpdate` (`u16 effectiveFlags`, `u16 0`).
+   - When a switch is moved on the iPad while connected, the iPad sends `kControl / kSettingsUpdate` with the full set of features it now wants on in the first `u16`; any later bytes are ignored. The host changes only the touch, audio and overlay bits that differ from the current effective flags, keeps any other bits from `kHello`, and always replies with its own `kSettingsUpdate`.
+   - A connection starts with only the features that are on at both ends. After that the latest switch wins, whichever side it was made on: `t`, `a` and `o` flip what is currently on, even if the feature is off in the iPad's settings, and the iPad can turn a feature back on that the PC turned off. The iPad saves the result as its own settings. When the connection ends, the host's switches go back to on, so the next connection starts from the iPad's settings and any key pressed on the PC in between.
    - If either side closes the socket, sends `kBye`, or fails I/O, `running_` is cleared, `shutdown(sock_, SD_BOTH)` wakes the peer thread, and `senderLoop` is joined before returning to the device-connect loop.
 
 ---

@@ -30,8 +30,20 @@ struct Config {
   int fps = 30;
 };
 
-// Features switched on at the PC. The effective set is (iPad settings) AND (these).
+// The bits a SettingsUpdate from the iPad may change. Any other bits stay as its Hello set them.
+constexpr uint16_t kIpadSettings = proto::kFeatureTouch | proto::kFeatureAudio | proto::kFeatureOverlay;
+
+// Features switched on at the PC. A connection starts with (iPad settings) AND (these).
+// After that the latest switch wins, whichever side it was made on. They go back to on when it ends.
 std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
+
+const char* featureName(uint16_t flag) {
+  switch (flag) {
+    case proto::kFeatureTouch: return "Touch";
+    case proto::kFeatureAudio: return "Audio";
+    default: return "Overlay";
+  }
+}
 
 class Session;
 std::mutex g_activeMu;
@@ -123,6 +135,16 @@ class Session {
         if (r.ok()) rttMs_ = static_cast<double>(nowUs() - sent) / 1000.0;
       } else if (h.channel == proto::kControl && h.type == proto::kBye) {
         break;
+      } else if (h.channel == proto::kControl && h.type == proto::kSettingsUpdate) {
+        proto::Reader r(body.data(), body.size());
+        const uint16_t wanted = r.u16();
+        if (r.ok()) {
+          const uint16_t changed = applyIpadSettings(wanted);
+          for (uint16_t flag : {proto::kFeatureTouch, proto::kFeatureAudio, proto::kFeatureOverlay}) {
+            if (changed & flag) std::printf("\n[ipad] %s %s\n", featureName(flag), (wanted & flag) ? "ON" : "OFF");
+          }
+          pushSettings();
+        }
       } else if (h.channel == proto::kTelemetry && h.type == proto::kDeviceStatus) {
         proto::DeviceStatus st;
         if (proto::decodeDeviceStatus(body.data(), body.size(), st)) {
@@ -141,10 +163,28 @@ class Session {
     sender.join();
     std::lock_guard<std::mutex> lk(g_activeMu);
     g_active = nullptr;
+    // The iPad saves the state this connection ended with. Forget the PC's switches, so one that was off
+    // here can't undo a setting changed on the iPad before the next connection.
+    g_pcFlags |= kIpadSettings;
   }
 
-  // Tells the iPad which features are now effectively on (called when a PC toggle changes).
+  // Flips a feature from the PC, turning it on even if it is off on the iPad. Returns true if it is now on.
+  bool toggleFromPc(uint16_t flag) {
+    bool on;
+    {
+      std::lock_guard<std::mutex> lk(settingsMu_);
+      on = !(effectiveFlags() & flag);
+      if (on) turnOn(flag);
+      else g_pcFlags &= static_cast<uint16_t>(~flag);
+    }
+    pushSettings();
+    return on;
+  }
+
+  // Tells the iPad which features are now effectively on (called when a PC toggle or an iPad setting changes).
   void pushSettings() {
+    // Held across compute and send so the last update on the wire always carries the latest flags.
+    std::lock_guard<std::mutex> lk(settingsMu_);
     proto::Writer w;
     w.u16(effectiveFlags());
     w.u16(0);
@@ -152,7 +192,24 @@ class Session {
   }
 
  private:
-  uint16_t effectiveFlags() const { return static_cast<uint16_t>(ipadPrefs_ & g_pcFlags.load()); }
+  // Takes the full set of features the iPad wants on, and changes only the ones that differ from now.
+  // Returns the ones it changed.
+  uint16_t applyIpadSettings(uint16_t wanted) {
+    std::lock_guard<std::mutex> lk(settingsMu_);
+    const uint16_t current = effectiveFlags();
+    const uint16_t changed = static_cast<uint16_t>((wanted ^ current) & kIpadSettings);
+    turnOn(static_cast<uint16_t>(changed & wanted));
+    ipadPrefs_ &= static_cast<uint16_t>(~(changed & current));
+    return changed;
+  }
+
+  // Switches features on for both sides, so an earlier "off" on either one no longer holds them back.
+  void turnOn(uint16_t flags) {
+    ipadPrefs_ |= flags;
+    g_pcFlags |= flags;
+  }
+
+  uint16_t effectiveFlags() const { return static_cast<uint16_t>(ipadPrefs_.load() & g_pcFlags.load()); }
 
   bool recvFrame(proto::Header& h, std::vector<uint8_t>& body) {
     uint8_t raw[proto::kHeaderSize];
@@ -205,9 +262,10 @@ class Session {
 
   SOCKET sock_;
   Config cfg_;
-  uint16_t ipadPrefs_ = 0;
+  std::atomic<uint16_t> ipadPrefs_{0};  // written by the receiver, read by the key thread
   std::atomic<bool> running_{false};
   std::atomic<double> rttMs_{0.0};
+  std::mutex settingsMu_;  // taken before sendMu_
   std::mutex sendMu_;
 };
 
@@ -215,18 +273,16 @@ void keyLoop() {
   for (;;) {
     const int c = _getch();
     uint16_t flag = 0;
-    const char* name = nullptr;
     switch (c) {
-      case 't': case 'T': flag = proto::kFeatureTouch; name = "Touch"; break;
-      case 'a': case 'A': flag = proto::kFeatureAudio; name = "Audio"; break;
-      case 'o': case 'O': flag = proto::kFeatureOverlay; name = "Overlay"; break;
+      case 't': case 'T': flag = proto::kFeatureTouch; break;
+      case 'a': case 'A': flag = proto::kFeatureAudio; break;
+      case 'o': case 'O': flag = proto::kFeatureOverlay; break;
       case 'q': case 'Q': ExitProcess(0);
       default: continue;
     }
-    const uint16_t now = static_cast<uint16_t>(g_pcFlags.fetch_xor(flag) ^ flag);
-    std::printf("\n[pc] %s %s\n", name, (now & flag) ? "ON" : "OFF");
     std::lock_guard<std::mutex> lk(g_activeMu);
-    if (g_active) g_active->pushSettings();
+    const bool on = g_active ? g_active->toggleFromPc(flag) : !(g_pcFlags.fetch_xor(flag) & flag);
+    std::printf("\n[pc] %s %s\n", featureName(flag), on ? "ON" : "OFF");
   }
 }
 
