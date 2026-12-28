@@ -308,6 +308,8 @@ sequenceDiagram
     and Receiver Loop (Session::run)
         iPad-->>PC: Control / kPong (echoed u64 timestamp -> RTT ms)
         iPad-->>PC: Telemetry / kDeviceStatus (battery %, charging, drawn fps)
+        iPad->>PC: Control / kSettingsUpdate (new prefs flags)
+        PC->>iPad: Control / kSettingsUpdate (new effectiveFlags)
     and Keyboard Thread (keyLoop)
         PC->>iPad: Control / kSettingsUpdate (new effectiveFlags on t/a/o key)
     end
@@ -331,6 +333,7 @@ sequenceDiagram
    - Every `> 2,000,000 µs` (2 s), `senderLoop()` sends `kControl / kPing` with `nowUs()`. When `kControl / kPong` returns the echoed `uint64_t`, `Session::run()` computes `rttMs_`.
    - `kTelemetry / kDeviceStatus` updates the single-line console readout (`battery %`, `(charging)`, `drawing fps`, `round trip ms`).
    - Pressing `t`, `a`, or `o` in `keyLoop()` atomically flips the corresponding bit in `g_pcFlags` and calls `g_active->pushSettings()` (serialized against `senderLoop()` via `sendMu_`), sending `kControl / kSettingsUpdate` (`u16 effectiveFlags`, `u16 0`).
+   - When a setting changes on the iPad while connected, the iPad sends `kControl / kSettingsUpdate` with its own preferences in the first `u16`; any later bytes are ignored. The host takes only the touch, audio and overlay bits from it, keeps any other bits from `kHello`, recomputes the effective flags and always replies with its own `kSettingsUpdate`. A feature is on only when both sides allow it, so neither side can override the other's "off". The message carries preferences from iPad to PC and effective flags from PC to iPad.
    - If either side closes the socket, sends `kBye`, or fails I/O, `running_` is cleared, `shutdown(sock_, SD_BOTH)` wakes the peer thread, and `senderLoop` is joined before returning to the device-connect loop.
 
 ---

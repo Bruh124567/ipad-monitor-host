@@ -30,6 +30,9 @@ struct Config {
   int fps = 30;
 };
 
+// The bits a SettingsUpdate from the iPad may change. Any other bits stay as its Hello set them.
+constexpr uint16_t kIpadSettings = proto::kFeatureTouch | proto::kFeatureAudio | proto::kFeatureOverlay;
+
 // Features switched on at the PC. The effective set is (iPad settings) AND (these).
 std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
 
@@ -123,6 +126,15 @@ class Session {
         if (r.ok()) rttMs_ = static_cast<double>(nowUs() - sent) / 1000.0;
       } else if (h.channel == proto::kControl && h.type == proto::kBye) {
         break;
+      } else if (h.channel == proto::kControl && h.type == proto::kSettingsUpdate) {
+        proto::Reader r(body.data(), body.size());
+        const uint16_t prefs = r.u16();
+        if (r.ok()) {
+          ipadPrefs_ = static_cast<uint16_t>((ipadPrefs_.load() & ~kIpadSettings) | (prefs & kIpadSettings));
+          std::printf("\n[ipad] settings changed: touch=%d audio=%d overlay=%d\n", !!(prefs & proto::kFeatureTouch),
+                      !!(prefs & proto::kFeatureAudio), !!(prefs & proto::kFeatureOverlay));
+          pushSettings();
+        }
       } else if (h.channel == proto::kTelemetry && h.type == proto::kDeviceStatus) {
         proto::DeviceStatus st;
         if (proto::decodeDeviceStatus(body.data(), body.size(), st)) {
@@ -143,8 +155,10 @@ class Session {
     g_active = nullptr;
   }
 
-  // Tells the iPad which features are now effectively on (called when a PC toggle changes).
+  // Tells the iPad which features are now effectively on (called when a PC toggle or an iPad setting changes).
   void pushSettings() {
+    // Held across compute and send so the last update on the wire always carries the latest flags.
+    std::lock_guard<std::mutex> lk(settingsMu_);
     proto::Writer w;
     w.u16(effectiveFlags());
     w.u16(0);
@@ -152,7 +166,7 @@ class Session {
   }
 
  private:
-  uint16_t effectiveFlags() const { return static_cast<uint16_t>(ipadPrefs_ & g_pcFlags.load()); }
+  uint16_t effectiveFlags() const { return static_cast<uint16_t>(ipadPrefs_.load() & g_pcFlags.load()); }
 
   bool recvFrame(proto::Header& h, std::vector<uint8_t>& body) {
     uint8_t raw[proto::kHeaderSize];
@@ -205,9 +219,10 @@ class Session {
 
   SOCKET sock_;
   Config cfg_;
-  uint16_t ipadPrefs_ = 0;
+  std::atomic<uint16_t> ipadPrefs_{0};  // written by the receiver, read by the key thread
   std::atomic<bool> running_{false};
   std::atomic<double> rttMs_{0.0};
+  std::mutex settingsMu_;  // taken before sendMu_
   std::mutex sendMu_;
 };
 
