@@ -1,5 +1,29 @@
 # Repository Guidelines
 
+## Working With the Project Owner
+
+These are the project owner's standing instructions. "I" and "me" mean the owner.
+
+Think step by step and show your reasoning. Show clear examples.
+
+### UI/UX Design and Collaboration
+
+I am responsible for the visual design and user experience of this project. Treat me as the design lead and yourself as the technical collaborator implementing my vision.
+
+- Never independently make significant UI/UX decisions.
+- Before implementing a new interface or modifying an existing one, discuss the intended design and behavior with me.
+- Ask targeted questions about layout, navigation, visual hierarchy, interactions, animations, and styling where relevant.
+- When multiple reasonable approaches exist, present them with their advantages and disadvantages, and provide your recommendation.
+- Do not interpret missing design specifications as permission to invent them.
+- Wait for my explicit approval before implementing design decisions.
+- Preserve established design patterns unless I request a change.
+- Feel free to challenge my design decisions when there are genuine usability, accessibility, or technical concerns.
+- Once a design has been approved, implement it without repeatedly asking for confirmation on previously settled decisions.
+
+This restriction does not apply to internal implementation details that have no impact on the user-facing experience.
+
+The goal is collaborative design and human-directed development.
+
 ## Project Structure & Module Organization
 
 - `src/` contains the Windows host: startup prerequisite checks (`startup.h`, `startup.cpp`, `startup_internal.h`, built into the `host_startup` static library), `usbmuxd` device discovery/tunneling, networking, binary wire protocol, single-instance guard, and test-pattern streaming.
@@ -42,12 +66,9 @@ cmake -S tools\vdctl -B out\vdctl -G "Visual Studio 18 2026" -A x64
 cmake --build out\vdctl --config Release --parallel
 ```
 
-CI notes (`.github/workflows/windows.yml`):
+`ipad_host` looks for `vdctl.exe` under `tools\vdctl\build\`, trying `Release\` first. For local testing, copy `out\vdctl\Release\vdctl.exe` into `tools\vdctl\build\Release\`.
 
-- Configures both CMake projects with `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` (`/MT`) and stages outputs under `out/bundle/`.
-- Builds the driver using NuGet-restored kits (`10.0.28000.2526`, platform directory `10.0.28000.0`) via `/p:DirectoryBuildPropsPath`, `/p:KitsRoot` (with trailing backslash), and `/p:WindowsTargetPlatformVersion`.
-- Runs `'Q' | & ./out/bundle/build/Release/ipad_host.exe` on a clean runner without the driver installed to validate bundle layout and `vdctl` invocation.
-- At runtime, `ipad_host` resolves the repo/bundle root from its own executable path and searches `tools\vdctl\build\` in order: `Release\`, `RelWithDebInfo\`, `Debug\`, `MinSizeRel\`, then `tools\vdctl\build\`. Copy `out\vdctl\Release\vdctl.exe` into `tools\vdctl\build\Release\` when testing locally, or move the stale tracked cache aside before configuring in `tools\vdctl\build\`.
+CI builds everything and runs CTest on every push and pull request. It never signs or installs the driver. See `docs/ci-cd.md` for its build flags, pinned SDK/WDK versions, and bundle layout.
 
 ## Coding Style & Naming Conventions
 
@@ -61,7 +82,7 @@ Compiler warning settings:
 - Host (`CMakeLists.txt`) and `vdctl` (`tools/vdctl/CMakeLists.txt`) compile with `/W4 /utf-8`; keep these warning-free.
 - Driver (`driver/IpadMonitorIdd.vcxproj`) compiles with `WarningLevel` `Level3` (`/W3`) and `TreatWarningAsError=false`.
 
-No dedicated C++ formatter or linter is configured. `.gitattributes` uses `* text=auto` for line endings. If editing `.github/workflows/windows.yml`, run `actionlint .github/workflows/windows.yml` when available.
+No dedicated C++ formatter or linter is configured. If editing `.github/workflows/windows.yml`, run `actionlint .github/workflows/windows.yml` when available.
 
 ## Testing Guidelines
 
