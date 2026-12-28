@@ -49,7 +49,8 @@ Every message in both directions starts with this 20-byte header.
 connection. Both sides ignore the capability bits in `SettingsUpdate`, so an update that leaves them out does not
 turn video off.
 
-The effective flags are the iPad's flags AND the PC's flags.
+The effective flags are the features that are on for this connection. They start as the iPad's flags in `Hello` AND
+the PC's switches. After that the latest change to a setting wins, whichever side made it.
 
 ## Control (channel 0)
 
@@ -69,7 +70,10 @@ Session parameters: `u32 version`, `u32 width`, `u32 height`, `u16 fps`, `u16 fl
   iPad's flags.
 - `HelloAck` holds the expected stream size, the highest stream rate and the effective flags. The stream size is
   a hint: the size in each video message is the one that counts, and it can change during a connection.
-- `SettingsUpdate` from the iPad carries the iPad's own settings. From the PC it carries the effective flags.
+- `SettingsUpdate` from the iPad carries every feature it wants on for this connection: the current effective flags
+  with the moved switch changed, not its saved settings. The host changes only the setting bits that differ from the
+  effective flags, and always answers with a `SettingsUpdate`.
+- `SettingsUpdate` from the PC carries the new effective flags.
 
 ## Video (channel 1)
 

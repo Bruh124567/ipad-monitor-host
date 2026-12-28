@@ -84,13 +84,13 @@ The elevated helper runs [package-and-sign.ps1](../driver/package-and-sign.ps1) 
 
 After installation, the original host retains its privileges and checks readiness just as it does on an ordinary launch. Each `vdctl status` process gets at most three seconds, bounded by the remaining ten-second window. The host terminates timed-out children and retries transient failures at one-second intervals. A command that already used the interval gets no extra delay.
 
-Startup requires exit code `0` and `adapter ready: yes` on the first output line. `adapter ready: no` is retryable even with exit code `0`. `virtual monitor: none` is valid while the host streams the existing test pattern. Monitor creation, removal, resolution selection and desktop capture are outside this change.
+Startup requires exit code `0` and `adapter ready: yes` on the first output line. `adapter ready: no` is retryable even with exit code `0`. `virtual monitor: none` is valid, because the host adds the monitor later, when the iPad connects. Monitor creation, removal, resolution selection and desktop capture are outside this change.
 
 ## What still needs a Windows smoke test
 
 The automated suite simulates the driver and installer. Use the [host build guide](../README.md#build--setup-guide) and [driver setup guide](../DRIVER.md) for a real installation on a configured test PC.
 
 1. With the driver installed, run `.\tools\vdctl\build\Release\vdctl.exe status` and confirm `adapter ready: yes`. Run `.\build\Release\ipad_host.exe` without creating a monitor and confirm USB discovery starts. Substitute your actual configuration paths as needed.
-2. With the first host running, launch a second copy and confirm the single-instance message. Connect the iPad with its companion app open and check that the test pattern streams.
+2. With the first host running, launch a second copy and confirm the single-instance message. Connect the iPad with its companion app open and check that the desktop streams.
 3. If testing a fresh installation, check **Q**, cancellation of the UAC prompt and successful setup on separate launches while the device is absent. Only approve installation from a trusted checkout. Verify that signing and installation complete and the same host proceeds to discovery.
 4. If an installed adapter remains unavailable, check Device Manager, run `vdctl restart` as administrator and repeat `vdctl status`. Confirm the host reports recovery instructions without offering a second installation.

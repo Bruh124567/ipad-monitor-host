@@ -30,17 +30,8 @@ jobs:
       - name: Build host and tests
         run: cmake --build build --config Release --parallel
 
-      - name: Run startup unit and process tests
+      - name: Run startup and video tests
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
-
-      - name: TEMP print a recording
-        run: |
-          Start-Process powershell -ArgumentList '-NoExit','-Command','1..400 | % { Write-Host "line $_" -ForegroundColor Red; Start-Sleep -Milliseconds 50 }'
-          ./build/Release/video_tests.exe capture probe.h264
-          $b = [IO.File]::ReadAllBytes("$PWD/probe.h264")
-          "size $($b.Length)"
-          $s = [Convert]::ToBase64String($b, 0, [Math]::Min($b.Length, 2400000))
-          for ($i = 0; $i -lt $s.Length; $i += 4000) { "PROBE " + $s.Substring($i, [Math]::Min(4000, $s.Length - $i)) }
 
       # tools/vdctl/build contains a CMake cache from another machine.
       - name: Configure vdctl in a clean directory

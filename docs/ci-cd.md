@@ -17,7 +17,7 @@ Each run builds the host, runs CTest, builds the control utility and unsigned vi
 
 1. Push the commit to a branch that contains [`.github/workflows/windows.yml`](../.github/workflows/windows.yml). For example, on `test`, run `git push origin test`. Use `git rev-parse HEAD` to record the commit you want to test.
 2. Open [Actions](https://github.com/Bruh124567/ipad-monitor-host/actions) and select **Windows build and tests**. Match the branch and commit. If two runs appear, choose the **push** run for the ZIP.
-3. Open **Windows x64 Release** to inspect the job. Expand **Run startup unit and process tests** for the test results. Wait for **Upload Windows test build** to succeed.
+3. Open **Windows x64 Release** to inspect the job. Expand **Run startup and video tests** for the test results. Wait for **Upload Windows test build** to succeed.
 4. Return to the run summary. Under **Artifacts**, select **ipad-monitor-windows-x64-release**. [GitHub requires you to sign in with read access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) to download artifacts.
 5. Extract the complete ZIP into a new folder for that commit. Keep the directory structure intact. Reusing an old folder can mix a new host with an earlier driver or setup script.
 
@@ -96,12 +96,12 @@ Use a Windows x64 test PC that meets the [host prerequisites](../README.md#prere
 | Testing a driver change | Extracting a new ZIP leaves the installed driver in place. The host offers installation only when the device is absent. Check the installed driver before attributing results to a new DLL. See the [driver installation guide](../DRIVER.md#2-sign-and-install). |
 
 ```powershell
-.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+.\build\Release\ipad_host.exe
 ```
 
 If the device is missing, choose **Q** to exit or **I** to start setup. Only approve elevation for a trusted build. The [installer](../driver/install-from-host.ps1) runs the [signing script](../driver/package-and-sign.ps1), which may create a test certificate and add it to the computer's Trusted Root Certification Authorities and Trusted Publishers stores. The script replaces `driver\package\` in the extracted folder with a freshly signed package. The helper uses `vdctl install` to register that package.
 
-The host waits for a ready adapter before starting USB discovery. `virtual monitor: none` is valid for test-pattern streaming. With Apple Mobile Device Service running, connect the iPad over USB and open the companion app. Confirm that the test pattern moves. To exercise the display driver, use [the optional monitor controls](../DRIVER.md#3-add-the-virtual-monitor-optional) and check Windows Display settings. See the [hardware smoke test checklist](host-startup.md#what-still-needs-a-windows-smoke-test) for the remaining checks.
+The host waits for a ready adapter before starting USB discovery. `virtual monitor: none` is valid; the host adds the monitor when the iPad connects. With Apple Mobile Device Service running, connect the iPad over USB and open the companion app. Confirm that the test pattern moves. To exercise the display driver, use [the optional monitor controls](../DRIVER.md#3-add-the-virtual-monitor-optional) and check Windows Display settings. See the [hardware smoke test checklist](host-startup.md#what-still-needs-a-windows-smoke-test) for the remaining checks.
 
 ## When the workflow runs
 
@@ -136,7 +136,7 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
-The [root CMake project](../CMakeLists.txt) normally leaves tests disabled. Enabling `BUILD_TESTING` builds `startup_tests.exe` alongside `ipad_host.exe`. Both use the same `host_startup` static library. The Visual Studio generator supports several configurations in one build directory, so CTest's `-C Release` must match the build's `--config Release`.
+The [root CMake project](../CMakeLists.txt) normally leaves tests disabled. Enabling `BUILD_TESTING` builds `startup_tests.exe` and `video_tests.exe` alongside `ipad_host.exe`. Both use the same `host_startup` static library. The Visual Studio generator supports several configurations in one build directory, so CTest's `-C Release` must match the build's `--config Release`.
 
 The [test runner](../tests/startup_tests.cpp) keeps its checks active in Release. With no label filter, CTest runs all registered tests.
 
@@ -147,8 +147,10 @@ The [test runner](../tests/startup_tests.cpp) keeps its checks active in Release
 | `startup.setup` | `unit` | 15 s | Simulates device detection, user input and installer outcomes. |
 | `startup.readiness` | `unit` | 15 s | Checks retry timing and deadlines with a simulated clock. |
 | `startup.process` | `integration` | 30 s | Launches a temporary copy of the test binary to check Windows process handling, output capture and timeouts. |
+| `video.protocol`, `video.size`, `video.annexb`, `video.cursor`, `video.convert` | `unit` | 15 s | Check the video path without a display. See [desktop streaming](desktop-streaming.md#tests). |
+| `video.encoder`, `video.capture` | `integration` | 60 s | Run the software encoder and stream the runner's own desktop for six seconds. Skipped when the PC has no encoder or display. |
 
-Expect five passing entries. `--output-on-failure` prints the failing group's output. `--no-tests=error` fails an empty suite. It does not enforce an exact count. The [startup test guide](host-startup.md#run-the-tests-on-windows) covers running just the unit tests or one failing group.
+Expect twelve passing or skipped entries. `--output-on-failure` prints the failing group's output. `--no-tests=error` fails an empty suite. It does not enforce an exact count. The [startup test guide](host-startup.md#run-the-tests-on-windows) covers running just the unit tests or one failing group.
 
 ### 2. Build the control utility
 

@@ -1,7 +1,7 @@
 # iPad Monitor: virtual display driver
 
 The host requires a ready `IpadMonitorIdd` adapter and a working `vdctl.exe` before it starts USB discovery.
-The current USB stream carries a test pattern. Creating a second display is optional until desktop capture is implemented.
+`ipad_host` adds the virtual monitor when the iPad connects and removes it on disconnect, unless you added one yourself. See [desktop streaming](docs/desktop-streaming.md).
 
 ```
 driver/        IddCx virtual display driver (C++, user-mode)
