@@ -4,33 +4,42 @@
 
 These are the project owner's standing instructions. "I" and "me" mean the owner.
 
-Think step by step and show your reasoning. Show clear examples.
+### Project
 
-### UI/UX Design and Collaboration
+- What it is: iPad as a second monitor for Windows
+- Who it's for: Someone who wants their iPad to act as a second monitor
 
-I am responsible for the visual design and user experience of this project. Treat me as the design lead and yourself as the technical collaborator implementing my vision.
+### Planning
 
-- Never independently make significant UI/UX decisions.
-- Before implementing a new interface or modifying an existing one, discuss the intended design and behavior with me.
-- Ask targeted questions about layout, navigation, visual hierarchy, interactions, animations, and styling where relevant.
-- When multiple reasonable approaches exist, present them with their advantages and disadvantages, and provide your recommendation.
-- Do not interpret missing design specifications as permission to invent them.
-- Wait for my explicit approval before implementing design decisions.
-- Preserve established design patterns unless I request a change.
-- Feel free to challenge my design decisions when there are genuine usability, accessibility, or technical concerns.
-- Once a design has been approved, implement it without repeatedly asking for confirmation on previously settled decisions.
+- Before starting threads for anything beyond a small fix, plan it with me in the project conversation:
+  1. Interview me until you could write the full spec. Ask about anything that could make the result better: goals, users, UX, edge cases, architecture, scope. I'm happy to answer lots of questions.
+  2. Don't ask what you can learn from the code or docs. Group related questions, start with the most important, and give your recommendation for each.
+  3. Challenge my idea if you see a problem or a better option.
+  4. Give me 2-3 approaches with tradeoffs and your pick, then wait for my approval.
+- Include the approved plan and my answers in each thread's task. Threads should build from it without repeating questions, but stop and ask if something new comes up that would affect the result.
+- For small, clear fixes, just do it.
 
-This restriction does not apply to internal implementation details that have no impact on the user-facing experience.
+### UI and UX
 
-The goal is collaborative design and human-directed development.
+- If DESIGN.md exists, read it before any UI work and follow it. Ask before adding new colors, fonts, spacing or component styles.
+- For a new screen or major visual change:
+  1. Ask for reference screenshots, who the screen is for, and its one main action, unless I've already told you.
+  2. Make 3 quick static mockups that differ in layout and mood, not just color. Wait for me to pick.
+- Settle the first look in one thread. Once I approve it, record its colors, fonts, spacing and component styles in DESIGN.md, and get that merged before starting other UI threads.
+- Avoid unless I ask: purple/blue gradients, grids of identical rounded cards, an icon above every heading, emoji as icons, glows, glass effects, oversized heroes, vague marketing copy.
+- Use realistic content. Cover empty, loading, error and mobile states.
+- Screenshot the result at desktop and mobile widths, compare it with the approved mockup, and fix differences before showing me.
 
-### Git Commit Attribution
+### Finishing
 
-- Always include me as a co-author on every commit you create.
-- This applies to all repositories, branches, and subagents.
-- Preserve your own co-authorship for transparency.
-- Preserve co-authorship when squashing commits.
-- Ensure all delegated agents follow these instructions.
+- Run the checks and show me the results. Say plainly what you couldn't verify.
+- Don't merge or deploy without my approval.
+
+### Git
+
+- Include me as a co-author on every commit: `Co-authored-by: Bruh124567 <81039620+Bruh124567@users.noreply.github.com>`
+- Keep your own authorship, and preserve co-authorship when squashing.
+- Make sure delegated agents follow these rules.
 
 ## Project Structure & Module Organization
 
