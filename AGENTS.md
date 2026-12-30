@@ -43,18 +43,19 @@ These are the project owner's standing instructions. "I" and "me" mean the owner
 
 ## Project Structure & Module Organization
 
-- `src/` contains the Windows host: startup prerequisite checks (`startup.h`, `startup.cpp`, `startup_internal.h`, built into the `host_startup` static library), `usbmuxd` device discovery/tunneling, networking, binary wire protocol, single-instance guard, and test-pattern streaming.
-- `tests/` contains `startup_tests.cpp`, a standalone CTest suite covering `host_startup` logic and Windows child-process handling.
+- `src/` contains the Windows host: startup prerequisite checks (`startup.h`, `startup.cpp`, `startup_internal.h`, built into the `host_startup` static library), `usbmuxd` device discovery/tunneling, networking, binary wire protocol, single-instance guard, and test-pattern streaming. The `host_video` static library holds display capture, conversion, H.264 encoding and the virtual monitor lifecycle (`desktop_stream`, `capture`, `video_processor`, `h264_encoder_mf`, `virtual_monitor`).
+- `PROTOCOL.md` is the one description of the messages shared with the iPad app. Change it before `src/protocol.h`.
+- `tests/` contains `startup_tests.cpp`, a standalone CTest suite covering `host_startup` logic and Windows child-process handling, and `video_tests.cpp`, which covers the video path.
 - `driver/` contains the UMDF 2.31 / IddCx 1.4 virtual display driver (`IpadMonitorIdd.vcxproj`, `IpadMonitorIdd.inf`, `src/`), setup/signing scripts (`install-from-host.ps1`, `package-and-sign.ps1`), and checked-in package outputs (`package/`).
 - `common/` contains `ipad_idd_ioctl.h`, the shared device interface GUID, IOCTL definitions, and ABI structs used by the driver and `vdctl`.
 - `tools/vdctl/` contains the CMake project and source (`vdctl.cpp`) for the virtual display CLI, plus a tracked, machine-specific `build/` cache.
 - `.github/` contains the Windows x64 Release CI workflow (`workflows/windows.yml`) and NuGet SDK/WDK restore config (`ci/packages.config`, `ci/driver.props`).
-- `docs/` contains project documentation (`host-startup.md`, `ci-cd.md`).
+- `docs/` contains project documentation (`desktop-streaming.md`, `host-startup.md`, `ci-cd.md`).
 - `docs/plan/` contains plans for former and future implementations.
 
 Consult `README.md` for architecture, `DRIVER.md` for driver setup, `docs/host-startup.md` for startup behavior and test details, and `docs/ci-cd.md` for GitHub Actions builds and troubleshooting.
 
-At startup, `ipad_host` requires a working `IpadMonitorIdd` adapter and `vdctl.exe` before beginning USB discovery. Creating a virtual monitor is optional while desktop capture and video encoding remain planned features.
+At startup, `ipad_host` requires a working `IpadMonitorIdd` adapter and `vdctl.exe` before beginning USB discovery. It adds a virtual monitor when an iPad connects, unless `--monitor` selects another display.
 
 ## Build, Test, and Development Commands
 
@@ -65,15 +66,15 @@ Builds and tests target Windows x64 using Visual Studio 2026 Developer PowerShel
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DBUILD_TESTING=ON
 cmake --build build --config Release --parallel
 
-# Run all startup tests (4 unit groups + 1 integration group)
+# Run all startup and video tests
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 # Run only unit tests, or a single group with verbose output
 ctest --test-dir build -C Release -L unit --output-on-failure --no-tests=error
 ctest --test-dir build -C Release -R '^startup\.setup$' -V
 
-# Run the test-pattern streamer (expects vdctl.exe under tools\vdctl\build\)
-.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+# Run the host (expects vdctl.exe under tools\vdctl\build\)
+.\build\Release\ipad_host.exe
 
 # Build the driver (unsigned; SignMode=Off and EnableInf2cat=false)
 msbuild driver\IpadMonitorIdd.vcxproj /p:Configuration=Release /p:Platform=x64
@@ -103,7 +104,7 @@ No dedicated C++ formatter or linter is configured. If editing `.github/workflow
 
 ## Testing Guidelines
 
-Automated tests live in `tests/startup_tests.cpp` and are registered via CTest when `-DBUILD_TESTING=ON` (default is `OFF`). There is no external test framework or coverage threshold. Use the file's `CHECK(...)` macro rather than `assert()` so checks stay active in Release builds.
+Automated tests live in `tests/startup_tests.cpp` and `tests/video_tests.cpp` and are registered via CTest when `-DBUILD_TESTING=ON` (default is `OFF`). There is no external test framework or coverage threshold. Use the file's `CHECK(...)` macro rather than `assert()` so checks stay active in Release builds.
 
 Registered CTest groups:
 
@@ -112,6 +113,8 @@ Registered CTest groups:
 - `startup.setup` (`unit`, 15 s)
 - `startup.readiness` (`unit`, 15 s)
 - `startup.process` (`integration`, 30 s; launches a temporary copy of the test binary)
+- `video.protocol`, `video.size`, `video.annexb`, `video.cursor`, `video.convert` (`unit`, 15 s)
+- `video.encoder`, `video.capture` (`integration`, 60 s; skipped without an encoder or display)
 
 Build affected components and run CTest when changing `src/startup*`, `CMakeLists.txt`, or `tests/`. Perform manual smoke tests on Windows when changing runtime, USB, driver, or installation behavior:
 

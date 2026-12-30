@@ -30,7 +30,7 @@ jobs:
       - name: Build host and tests
         run: cmake --build build --config Release --parallel
 
-      - name: Run startup unit and process tests
+      - name: Run startup and video tests
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
       # tools/vdctl/build contains a CMake cache from another machine.

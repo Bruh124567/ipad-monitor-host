@@ -14,12 +14,40 @@ constexpr uint16_t kPort = 7878;  // TCP port the iPad app listens on (reached t
 constexpr size_t kHeaderSize = 20;
 constexpr uint32_t kMaxPayload = 64u * 1024u * 1024u;
 
-enum Channel : uint8_t { kControl = 0, kVideo = 1, kAudio = 2, kTouch = 3, kTelemetry = 4 };
-enum ControlType : uint16_t { kHello = 1, kHelloAck = 2, kSettingsUpdate = 3, kPing = 4, kPong = 5, kBye = 6 };
-enum VideoType : uint16_t { kFrameRawBgra = 1 };
+enum Channel : uint8_t {
+  kControl = 0,
+  kVideo = 1,
+  kAudio = 2,
+  kTouch = 3,
+  kTelemetry = 4,
+  kCursor = 5,
+};
+enum ControlType : uint16_t {
+  kHello = 1,
+  kHelloAck = 2,
+  kSettingsUpdate = 3,
+  kPing = 4,
+  kPong = 5,
+  kBye = 6,
+  kRequestKeyframe = 7,
+};
+enum VideoType : uint16_t { kFrameRawBgra = 1, kFrameH264 = 2, kVideoPaused = 3 };
+enum class PauseReason : uint32_t { DesktopLocked = 1, DisplayInactive = 2, Problem = 3 };
+enum VideoFrameFlag : uint32_t { kVideoFlagKeyframe = 1u << 0 };
 enum TelemetryType : uint16_t { kDeviceStatus = 1 };
-enum Feature : uint16_t { kFeatureTouch = 1 << 0, kFeatureAudio = 1 << 1, kFeatureOverlay = 1 << 2 };
-constexpr uint16_t kAllFeatures = kFeatureTouch | kFeatureAudio | kFeatureOverlay;
+enum CursorType : uint16_t { kCursorPosition = 1, kCursorShape = 2 };
+
+enum Feature : uint16_t {
+  kFeatureTouch = 1 << 0,
+  kFeatureAudio = 1 << 1,
+  kFeatureOverlay = 1 << 2,
+  kFeatureH264 = 1 << 3,
+  kFeatureCursor = 1 << 4,
+};
+// Settings can change during a connection. Capabilities are fixed by Hello.
+constexpr uint16_t kSettingFeatures = kFeatureTouch | kFeatureAudio | kFeatureOverlay;
+constexpr uint16_t kCapabilityFeatures = kFeatureH264 | kFeatureCursor;
+constexpr uint16_t kAllFeatures = kSettingFeatures | kCapabilityFeatures;
 
 struct Header {
   uint8_t channel = 0;
@@ -131,6 +159,50 @@ inline bool decodeDeviceStatus(const uint8_t* p, size_t n, DeviceStatus& s) {
   s.charging = r.u8();
   s.fps = r.u16();
   return r.ok();
+}
+
+// Everything in a FrameH264 payload before the Annex-B data.
+constexpr size_t kH264HeaderSize = 12;
+
+inline std::vector<uint8_t> encodeH264Header(uint32_t width, uint32_t height, bool keyframe) {
+  Writer w;
+  w.u32(width);
+  w.u32(height);
+  w.u32(keyframe ? kVideoFlagKeyframe : 0u);
+  return w.buf;
+}
+
+struct CursorPosition {
+  int32_t x = 0;  // top left corner of the pointer image, in desktop pixels
+  int32_t y = 0;
+  uint32_t desktopWidth = 0;
+  uint32_t desktopHeight = 0;
+  uint32_t shapeId = 0;
+  bool visible = false;
+};
+
+inline std::vector<uint8_t> encodeCursorPosition(const CursorPosition& c) {
+  Writer w;
+  w.u32(static_cast<uint32_t>(c.x));
+  w.u32(static_cast<uint32_t>(c.y));
+  w.u32(c.desktopWidth);
+  w.u32(c.desktopHeight);
+  w.u32(c.shapeId);
+  w.u32(c.visible ? 1u : 0u);  // u8 visible + 3 reserved bytes
+  return w.buf;
+}
+
+inline std::vector<uint8_t> encodeCursorShape(uint32_t shapeId, uint32_t width, uint32_t height, int32_t hotX,
+                                              int32_t hotY, const std::vector<uint8_t>& bgra) {
+  Writer w;
+  w.buf.reserve(20 + bgra.size());
+  w.u32(shapeId);
+  w.u32(width);
+  w.u32(height);
+  w.u32(static_cast<uint32_t>(hotX));
+  w.u32(static_cast<uint32_t>(hotY));
+  w.buf.insert(w.buf.end(), bgra.begin(), bgra.end());
+  return w.buf;
 }
 
 }  // namespace proto

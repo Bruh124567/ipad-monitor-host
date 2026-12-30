@@ -2,7 +2,7 @@
 
 Windows host software and virtual display driver for turning an iPad into a wired external monitor over USB.
 
-> **Current project status** — `ipad_host` requires a working `IpadMonitorIdd` adapter and `vdctl.exe` before it starts USB discovery. The host still streams a test pattern, so you can run it without creating a virtual monitor. Desktop capture and hardware video encoding are planned.
+> **Current project status** — `ipad_host` requires a working `IpadMonitorIdd` adapter and `vdctl.exe` before it starts USB discovery. It captures a Windows display, compresses it as H.264 and streams it to the iPad. This needs an iPad app with H.264 support and has not been tested on a real PC and iPad yet. See [desktop streaming](docs/desktop-streaming.md) for the options.
 
 ---
 
@@ -10,6 +10,8 @@ Windows host software and virtual display driver for turning an iPad into a wire
 
 - [Repository Structure](#repository-structure)
 - [Host startup and Windows tests](docs/host-startup.md)
+- [Desktop streaming: options, design and tests](docs/desktop-streaming.md)
+- [Wire protocol shared with the iPad app](PROTOCOL.md)
 - [Windows CI/CD with GitHub Actions](docs/ci-cd.md)
 - [Build & Setup Guide](#build--setup-guide)
   - [Run a GitHub Actions build](#run-a-github-actions-build)
@@ -36,14 +38,23 @@ ipad-monitor-host/
 ├── CMakeLists.txt               # Builds ipad_host.exe (C++17, Winsock2, WinMM, SetupAPI, Shell32)
 ├── DRIVER.md                    # Quick-start guide specifically for the virtual display driver
 ├── LICENSE                      # GNU GPL v3
+├── PROTOCOL.md                  # Messages between the host and the iPad app
 ├── common/
 │   └── ipad_idd_ioctl.h         # Shared device interface GUID, IOCTL codes, and ABI structs
 ├── docs/
 │   ├── ci-cd.md                 # GitHub Actions, Windows test builds and troubleshooting
+│   ├── desktop-streaming.md     # Stream options, how capture and encoding work, video tests
 │   ├── host-startup.md          # Startup behavior, Windows tests and troubleshooting
 │   └── plan/                    # Implementation plans
 ├── src/
 │   ├── main.cpp                 # Single-instance guard, Session, test-pattern renderer, CLI loop
+│   ├── desktop_stream.h / .cpp  # Streaming loop: capture, convert, encode, recover
+│   ├── virtual_monitor.h / .cpp # Adds/removes the virtual monitor and finds the display
+│   ├── capture.h / .cpp         # DXGI Desktop Duplication and pointer
+│   ├── video_processor.h / .cpp # BGRA to NV12 on the GPU
+│   ├── video_encoder.h          # Encoder interface
+│   ├── h264_encoder_mf.h / .cpp # Media Foundation H.264 encoder
+│   ├── annexb.h, cursor_image.h, nv12_convert.h, stream_size.h  # Helpers without Windows calls
 │   ├── startup.h / startup.cpp  # Driver detection, vdctl status checks and interactive setup
 │   ├── startup_internal.h       # Startup operations and deadlines shared with tests
 │   ├── protocol.h               # Binary wire framing, Reader/Writer, message structs
@@ -51,6 +62,7 @@ ipad-monitor-host/
 │   ├── usbmux.h / usbmux.cpp    # Apple Mobile Device Service (usbmuxd) device watcher & tunnel
 │   └── plist.h                  # Minimal XML plist key/value parser for usbmuxd messages
 ├── tests/
+│   ├── video_tests.cpp          # Video path unit tests, encoder test and capture test
 │   └── startup_tests.cpp        # Startup unit tests and Windows child-process test
 ├── driver/
 │   ├── IpadMonitorIdd.vcxproj   # MSBuild project targeting UMDF 2.31 + IddCx 1.4 (x64)
@@ -78,10 +90,10 @@ ipad-monitor-host/
 4. Open regular PowerShell in the extracted folder and run the host. See [Start the host](#start-the-host) for the install prompt and [Prerequisites](#prerequisites) for the Apple service and iPad app.
 
 ```powershell
-.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+.\build\Release\ipad_host.exe
 ```
 
-The [Windows workflow](.github/workflows/windows.yml) builds x64 Release on pushes, pull requests and manual runs. It runs [all five startup tests](docs/host-startup.md#what-the-tests-cover), then launches the staged host and chooses **Q** at the setup prompt. CI never signs or installs the driver. Successful pushes and manual runs publish the ZIP for 30 days. The [CI/CD guide](docs/ci-cd.md) explains how to verify the ZIP, reproduce the build and diagnose failures.
+The [Windows workflow](.github/workflows/windows.yml) builds x64 Release on pushes, pull requests and manual runs. It runs the [startup tests](docs/host-startup.md#what-the-tests-cover) and [video tests](docs/desktop-streaming.md#tests), then launches the staged host and chooses **Q** at the setup prompt. CI never signs or installs the driver. Successful pushes and manual runs publish the ZIP for 30 days. The [CI/CD guide](docs/ci-cd.md) explains how to verify the ZIP, reproduce the build and diagnose failures.
 
 ### Prerequisites
 
@@ -146,17 +158,17 @@ The host uses the first `vdctl.exe` it finds under `tools\vdctl\build\`. It chec
 
 #### Start the host
 
-After configuring test signing, run the host from a regular PowerShell window. All three stream settings are optional.
+After configuring test signing, run the host from a regular PowerShell window. All [stream options](docs/desktop-streaming.md#options) are optional.
 
 ```powershell
-.\build\Release\ipad_host.exe --width 480 --height 270 --fps 30
+.\build\Release\ipad_host.exe
 ```
 
 If Windows has no `Root\IpadMonitorIdd` device and `vdctl` passes validation, enter **I** to install or **Q** to quit. Install checks for the Release x64 driver DLL, INF and setup scripts before requesting UAC approval. The elevated helper runs `driver\package-and-sign.ps1` and then the selected `vdctl.exe install` with `driver\package\IpadMonitorIdd.inf`. The signing script may create a test certificate and trust it in the computer's **Trusted Root Certification Authorities** and **Trusted Publishers** stores. Only approve setup from a checkout you trust.
 
 The original host checks `vdctl status` at every startup and after installation. USB discovery starts as soon as the command succeeds with `adapter ready: yes`. `virtual monitor: none` is valid. The host retries transient failures once a second for up to 10 seconds, with a maximum of 3 seconds per command. If the adapter stays unavailable, run `vdctl restart` as administrator and then `vdctl status`. The status command works with or without elevation. See [DRIVER.md, sections 0–2](DRIVER.md) for recovery steps.
 
-Width and height each accept `64..4096`, and fps accepts `1..120`. While streaming, use `t` for Touch, `a` for Audio, `o` for Overlay and `q` to quit.
+While streaming, use `t` for Touch, `a` for Audio, `o` for Overlay and `q` to quit.
 
 #### Manual installation and optional monitor controls
 
@@ -281,7 +293,7 @@ Every message in either direction is prefixed with a 20-byte little-endian heade
 | :--- | :--- | :--- | :--- |
 | `0` | 4 (`u32`) | `magic` | `0x4E4D5049` (bytes `49 50 4D 4E`, ASCII `"IPMN"`) |
 | `4` | 1 (`u8`) | `version` | Protocol version (`1`) |
-| `5` | 1 (`u8`) | `channel` | `0` Control, `1` Video, `2` Audio, `3` Touch, `4` Telemetry |
+| `5` | 1 (`u8`) | `channel` | `0` Control, `1` Video, `2` Audio, `3` Touch, `4` Telemetry, `5` Cursor |
 | `6` | 2 (`u16`) | `type` | Channel-specific message ID |
 | `8` | 4 (`u32`) | `length` | Payload size in bytes (validated `<= 64 MiB`) |
 | `12` | 8 (`u64`) | `ptsUs` | Microsecond timestamp relative to stream start (`t0`) |
@@ -318,7 +330,7 @@ sequenceDiagram
    - Feature bits (`kFeatureTouch = 1`, `kFeatureAudio = 2`, `kFeatureOverlay = 4`) are negotiated by intersecting (`&`) the iPad's advertised preferences with the PC's atomic `g_pcFlags`.
    - After verifying `version == 1`, the timeout is cleared (`0`), and the PC replies with `kControl / kHelloAck` containing the configured stream dimensions, frame rate, and effective flags.
 
-2. **Test-Pattern Video Frames (`kVideo / kFrameRawBgra`):**
+2. **Test-Pattern Video Frames (`kVideo / kFrameRawBgra`), sent with `--test-pattern` or to an app without H.264:**
    - `senderLoop()` pre-allocates a reusable buffer of `12 + width * height * 4` bytes, writing a 12-byte video subheader (`u32 width`, `u32 height`, `u32 stride = width * 4`) at offset `0`.
    - `renderPattern()` generates uncompressed BGRA pixels (`B, G, R, A=255`):
      - **Top 75%:** 8 vertical color bars (white, yellow, cyan, green, magenta, red, blue, black).
@@ -422,7 +434,8 @@ When Windows DWM begins rendering onto the virtual monitor, IddCx calls `IpadMon
 
 ## Known Limitations
 
-- **No desktop capture or compression yet:** `ipad_host` streams a synthetic uncompressed BGRA test pattern (`kFrameRawBgra`), while `IpadMonitorIdd` creates the Windows display and discards rendered swap-chain frames. Requiring an active virtual monitor is deferred until display capture is implemented.
+- **Not tested on real hardware yet:** Desktop streaming has only run on a virtual machine with the software encoder. GPU encoders, the virtual monitor and the iPad side still need a test.
+- **No audio.**
 - **Single virtual monitor:** `MaxMonitorsSupported` is set to `1`, and `g_mode` in `Driver.cpp` is global rather than per-monitor.
 - **Test-signing required:** Because the driver is self-signed via `package-and-sign.ps1`, Windows must run with `testsigning on` and Secure Boot disabled.
 - **Windows-only:** Depends on Winsock2, WinMM, SetupAPI/NewDev, D3D11/DXGI, and UMDF 2 / IddCx 1.4.

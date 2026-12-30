@@ -1,4 +1,4 @@
-// Step 1 host: finds the iPad over USB, does the handshake, and streams a test pattern.
+// Finds the iPad over USB, does the handshake, and streams a display to it.
 // Keys while running:  t = toggle touch   a = toggle audio   o = toggle overlay   q = quit
 
 #include <winsock2.h>
@@ -12,23 +12,31 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "desktop_stream.h"
 #include "net.h"
 #include "protocol.h"
 #include "startup.h"
 #include "usbmux.h"
+#include "virtual_monitor.h"
 
 namespace {
 
 struct Config {
-  int width = 480;
-  int height = 270;
-  int fps = 30;
+  int width = 0;  // 0 = choose automatically
+  int height = 0;
+  int fps = 0;
+  int bitrateMbps = 20;
+  std::string monitor = "virtual";
+  bool testPattern = false;
 };
+
+constexpr int kMaxDesktopFps = 60;
 
 // Features switched on at the PC. The effective set is (iPad settings) AND (these).
 std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
@@ -36,6 +44,8 @@ std::atomic<uint16_t> g_pcFlags{proto::kAllFeatures};
 class Session;
 std::mutex g_activeMu;
 Session* g_active = nullptr;
+std::atomic<bool> g_shutdown{false};
+HANDLE g_finished = nullptr;  // set once everything is cleaned up
 
 uint64_t nowUs() {
   using namespace std::chrono;
@@ -73,9 +83,26 @@ void renderPattern(uint8_t* px, int w, int h, uint64_t n) {
   }
 }
 
+DesktopStreamConfig desktopConfig(const Config& c, PixelSize ipad, int ipadFps) {
+  DesktopStreamConfig d;
+  const PixelSize chosen{static_cast<uint32_t>(c.width), static_cast<uint32_t>(c.height)};
+  d.monitor = c.monitor;
+  d.maxSize = {chosen.width ? chosen.width : ipad.width, chosen.height ? chosen.height : ipad.height};
+  d.fps = static_cast<uint32_t>(c.fps ? c.fps : (ipadFps > 0 ? ipadFps : kMaxDesktopFps));
+  d.fps = d.fps > kMaxDesktopFps ? kMaxDesktopFps : d.fps;
+  d.virtualMode = virtualMonitorMode(ipad, chosen, d.fps);
+  d.bitrateBps = static_cast<uint32_t>(c.bitrateMbps) * 1'000'000u;
+  return d;
+}
+
 class Session {
  public:
-  Session(SOCKET s, const Config& c) : sock_(s), cfg_(c) {}
+  Session(SOCKET s, const Config& c) : sock_(s), cfg_(c) {
+    if (cfg_.width == 0) cfg_.width = 480;
+    if (cfg_.height == 0) cfg_.height = 270;
+    if (cfg_.fps == 0) cfg_.fps = 30;
+    requested_ = c;
+  }
   ~Session() { closesocket(sock_); }
 
   void run() {
@@ -106,21 +133,33 @@ class Session {
     ack.height = static_cast<uint32_t>(cfg_.height);
     ack.fps = static_cast<uint16_t>(cfg_.fps);
     ack.flags = effectiveFlags();
+    if (ack.flags & proto::kFeatureH264) {
+      createDesktopStream(hello);
+      const PixelSize size = desktop_->expectedSize();
+      ack.width = size.width;
+      ack.height = size.height;
+      ack.fps = static_cast<uint16_t>(streamFps_);
+    } else if (!cfg_.testPattern) {
+      std::printf("[link] this version of the iPad app can't show the desktop (no H.264); update it. Sending a test pattern.\n");
+    }
     if (!sendFrame(proto::kControl, proto::kHelloAck, 0, proto::encodeSessionParams(ack))) return;
-    std::printf("[link] streaming %dx%d @ %d fps (test pattern)\n", cfg_.width, cfg_.height, cfg_.fps);
+    if (!desktop_) std::printf("[link] streaming %dx%d @ %d fps (test pattern)\n", cfg_.width, cfg_.height, cfg_.fps);
 
     {
       std::lock_guard<std::mutex> lk(g_activeMu);
       g_active = this;
     }
     running_ = true;
-    std::thread sender(&Session::senderLoop, this);
+    if (g_shutdown) running_ = false;  // quit was pressed during the handshake
+    std::thread sender(desktop_ ? &Session::desktopLoop : &Session::senderLoop, this);
 
     while (running_ && recvFrame(h, body)) {
       if (h.channel == proto::kControl && h.type == proto::kPong) {
         proto::Reader r(body.data(), body.size());
         const uint64_t sent = r.u64();
         if (r.ok()) rttMs_ = static_cast<double>(nowUs() - sent) / 1000.0;
+      } else if (h.channel == proto::kControl && h.type == proto::kRequestKeyframe) {
+        if (desktop_) desktop_->requestKeyframe();
       } else if (h.channel == proto::kControl && h.type == proto::kBye) {
         break;
       } else if (h.channel == proto::kTelemetry && h.type == proto::kDeviceStatus) {
@@ -129,18 +168,24 @@ class Session {
           char bat[16];
           if (st.battery == 255) std::snprintf(bat, sizeof(bat), "?");
           else std::snprintf(bat, sizeof(bat), "%d%%", st.battery);
-          std::printf("\r[ipad] battery %s%s   drawing %u fps   round trip %.1f ms      ", bat,
-                      st.charging ? " (charging)" : "", st.fps, rttMs_.load());
+          std::printf("\r[ipad] battery %s%s   drawing %u fps   round trip %.1f ms   %s", bat,
+                      st.charging ? " (charging)" : "", st.fps, rttMs_.load(), videoRate().c_str());
           std::fflush(stdout);
         }
       }
     }
 
-    running_ = false;
-    shutdown(sock_, SD_BOTH);
+    stop();
     sender.join();
     std::lock_guard<std::mutex> lk(g_activeMu);
     g_active = nullptr;
+  }
+
+  // Ends the session from any thread; run() returns soon after.
+  void stop() {
+    running_ = false;
+    if (desktop_) desktop_->stop();
+    shutdown(sock_, SD_BOTH);  // wakes the receiver and a blocked send
   }
 
   // Tells the iPad which features are now effectively on (called when a PC toggle changes).
@@ -162,12 +207,69 @@ class Session {
     return h.length == 0 || net::recvAll(sock_, body.data(), body.size());
   }
 
-  bool sendFrame(uint8_t channel, uint16_t type, uint64_t pts, const std::vector<uint8_t>& payload) {
+  bool sendFrame(uint8_t channel, uint16_t type, uint64_t pts, const std::vector<uint8_t>& payload,
+                 const std::vector<uint8_t>& more = {}) {
     proto::Writer w;
-    proto::encodeHeader(w, channel, type, static_cast<uint32_t>(payload.size()), pts);
+    proto::encodeHeader(w, channel, type, static_cast<uint32_t>(payload.size() + more.size()), pts);
     std::lock_guard<std::mutex> lk(sendMu_);
-    return net::sendAll(sock_, w.buf.data(), w.buf.size()) &&
-           (payload.empty() || net::sendAll(sock_, payload.data(), payload.size()));
+    return net::sendAll(sock_, w.buf.data(), w.buf.size()) && net::sendAll(sock_, payload.data(), payload.size()) &&
+           net::sendAll(sock_, more.data(), more.size());
+  }
+
+  bool sendPingIfDue() {
+    const uint64_t now = nowUs();
+    if (now - lastPing_ <= 2000000) return true;
+    lastPing_ = now;
+    proto::Writer p;
+    p.u64(now);
+    return sendFrame(proto::kControl, proto::kPing, 0, p.buf);
+  }
+
+  // Frames and megabits per second sent since the last call. Empty while the test pattern is on.
+  std::string videoRate() {
+    if (!desktop_) return "     ";
+    const uint64_t now = nowUs();
+    const double seconds = static_cast<double>(now - rateSinceUs_) / 1e6;
+    const uint64_t frames = sentFrames_.exchange(0), bytes = sentBytes_.exchange(0);
+    rateSinceUs_ = now;
+    char text[64];
+    std::snprintf(text, sizeof(text), "sent %.0f fps, %.1f Mbps      ", static_cast<double>(frames) / seconds,
+                  static_cast<double>(bytes) * 8 / 1e6 / seconds);
+    return text;
+  }
+
+  void createDesktopStream(const proto::SessionParams& hello) {
+    DesktopStreamConfig config = desktopConfig(requested_, {hello.width, hello.height}, hello.fps);
+    config.sendPointer = (effectiveFlags() & proto::kFeatureCursor) != 0;
+    streamFps_ = config.fps;
+    DesktopStreamCallbacks callbacks;
+    callbacks.video = [this](const EncodedPacket& packet, PixelSize size) {
+      ++sentFrames_;
+      sentBytes_ += packet.data.size();
+      return sendFrame(proto::kVideo, proto::kFrameH264, packet.ptsUs,
+                       proto::encodeH264Header(size.width, size.height, packet.keyframe), packet.data);
+    };
+    callbacks.pointerShape = [this](uint32_t id, const CursorImage& image) {
+      return sendFrame(proto::kCursor, proto::kCursorShape, 0,
+                       proto::encodeCursorShape(id, image.width, image.height, image.hotX, image.hotY, image.bgra));
+    };
+    callbacks.pointerPosition = [this](const proto::CursorPosition& position) {
+      return sendFrame(proto::kCursor, proto::kCursorPosition, 0, proto::encodeCursorPosition(position));
+    };
+    callbacks.paused = [this](proto::PauseReason reason) {
+      proto::Writer w;
+      w.u32(static_cast<uint32_t>(reason));
+      return sendFrame(proto::kVideo, proto::kVideoPaused, 0, w.buf);
+    };
+    callbacks.tick = [this] { return running_ && sendPingIfDue(); };
+    desktop_ = std::make_unique<DesktopStream>(std::move(config), std::move(callbacks));
+    rateSinceUs_ = nowUs();
+  }
+
+  void desktopLoop() {
+    desktop_->run();
+    running_ = false;
+    shutdown(sock_, SD_BOTH);  // wakes the receiver
   }
 
   void senderLoop() {
@@ -183,17 +285,12 @@ class Session {
     const auto period = std::chrono::microseconds(1000000 / cfg_.fps);
     auto next = std::chrono::steady_clock::now();
     const uint64_t t0 = nowUs();
-    uint64_t frameNo = 0, lastPing = 0;
+    uint64_t frameNo = 0;
     while (running_) {
       renderPattern(payload.data() + 12, w, h, frameNo++);
       const uint64_t now = nowUs();
       if (!sendFrame(proto::kVideo, proto::kFrameRawBgra, now - t0, payload)) break;
-      if (now - lastPing > 2000000) {
-        lastPing = now;
-        proto::Writer p;
-        p.u64(now);
-        if (!sendFrame(proto::kControl, proto::kPing, 0, p.buf)) break;
-      }
+      if (!sendPingIfDue()) break;
       next += period;
       const auto t = std::chrono::steady_clock::now();
       if (next < t) next = t;  // fell behind: don't try to catch up with a burst
@@ -204,12 +301,33 @@ class Session {
   }
 
   SOCKET sock_;
-  Config cfg_;
+  Config cfg_;        // with the test pattern's defaults filled in
+  Config requested_;  // as given on the command line
+  std::unique_ptr<DesktopStream> desktop_;  // null while streaming the test pattern
+  uint32_t streamFps_ = 0;
+  uint64_t lastPing_ = 0;     // sender thread only
+  uint64_t rateSinceUs_ = 0;  // receiver thread only
+  std::atomic<uint64_t> sentFrames_{0};
+  std::atomic<uint64_t> sentBytes_{0};
   uint16_t ipadPrefs_ = 0;
   std::atomic<bool> running_{false};
   std::atomic<double> rttMs_{0.0};
   std::mutex sendMu_;
 };
+
+void requestShutdown() {
+  g_shutdown = true;
+  std::lock_guard<std::mutex> lk(g_activeMu);
+  if (g_active) g_active->stop();
+}
+
+// Ctrl+C, closing the console window, logging off. The virtual monitor must not outlive the host.
+BOOL WINAPI onConsoleEvent(DWORD event) {
+  requestShutdown();
+  // For anything but Ctrl+C and Ctrl+Break, Windows ends the process as soon as this returns.
+  if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) WaitForSingleObject(g_finished, 4500);
+  return TRUE;
+}
 
 void keyLoop() {
   for (;;) {
@@ -220,7 +338,7 @@ void keyLoop() {
       case 't': case 'T': flag = proto::kFeatureTouch; name = "Touch"; break;
       case 'a': case 'A': flag = proto::kFeatureAudio; name = "Audio"; break;
       case 'o': case 'O': flag = proto::kFeatureOverlay; name = "Overlay"; break;
-      case 'q': case 'Q': ExitProcess(0);
+      case 'q': case 'Q': requestShutdown(); return;
       default: continue;
     }
     const uint16_t now = static_cast<uint16_t>(g_pcFlags.fetch_xor(flag) ^ flag);
@@ -230,17 +348,32 @@ void keyLoop() {
   }
 }
 
+bool parseNumber(const char* text, int low, int high, int& out) {
+  char* end = nullptr;
+  const long v = std::strtol(text, &end, 10);
+  if (end == text || *end != '\0' || v < low || v > high) return false;
+  out = static_cast<int>(v);
+  return true;
+}
+
 bool parseArgs(int argc, char** argv, Config& c) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
+    if (a == "--test-pattern") {
+      c.testPattern = true;
+      continue;
+    }
     if (i + 1 >= argc) return false;
-    const int v = std::atoi(argv[++i]);
-    if (a == "--width") c.width = v;
-    else if (a == "--height") c.height = v;
-    else if (a == "--fps") c.fps = v;
-    else return false;
+    const char* v = argv[++i];
+    bool ok = false;
+    if (a == "--width") ok = parseNumber(v, 64, 4096, c.width);
+    else if (a == "--height") ok = parseNumber(v, 64, 4096, c.height);
+    else if (a == "--fps") ok = parseNumber(v, 1, 120, c.fps);
+    else if (a == "--bitrate") ok = parseNumber(v, 2, 100, c.bitrateMbps);
+    else if (a == "--monitor") { c.monitor = v; ok = isValidMonitorChoice(c.monitor); }
+    if (!ok) return false;
   }
-  return c.width >= 64 && c.width <= 4096 && c.height >= 64 && c.height <= 4096 && c.fps >= 1 && c.fps <= 120;
+  return true;
 }
 
 }  // namespace
@@ -248,9 +381,17 @@ bool parseArgs(int argc, char** argv, Config& c) {
 int main(int argc, char** argv) {
   Config cfg;
   if (!parseArgs(argc, argv, cfg)) {
-    std::printf("Usage: ipad_host [--width 480] [--height 270] [--fps 30]\n");
+    std::printf("Usage: ipad_host [options]\n"
+                "  --monitor virtual|primary|N  display to stream (default virtual; N counts active displays from 0)\n"
+                "  --bitrate 2-100              video bit rate in Mbps (default 20)\n"
+                "  --width N --height N         largest picture size, 64-4096 (default: the iPad's resolution)\n"
+                "  --fps 1-120                  highest frame rate (default: the iPad's; at most 60 for a display)\n"
+                "  --test-pattern               stream colour bars instead of a display\n");
     return 1;
   }
+  // Without this, Windows reports scaled sizes for displays that use scaling.
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if (cfg.testPattern) g_pcFlags = proto::kSettingFeatures;
   // Held for the life of the process. A second launch sees it and exits.
   HANDLE instanceLock = CreateMutexW(nullptr, TRUE, L"Local\\ipad-monitor-host");
   if (!instanceLock) {
@@ -265,6 +406,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  g_finished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   const StartupResult startup = checkStartupPrerequisites();
   if (startup != StartupResult::Ready) {
     CloseHandle(instanceLock);
@@ -276,15 +418,16 @@ int main(int argc, char** argv) {
     std::printf("Winsock failed to start\n");
     return 1;
   }
-  std::printf("iPad Monitor host (step 1: USB link + test pattern)\n");
+  std::printf("iPad Monitor host\n");
   std::printf("Keys: t = touch on/off, a = audio on/off, o = overlay on/off, q = quit\n\n");
 
   DeviceWatcher watcher;
   watcher.start();
   std::thread(keyLoop).detach();
+  SetConsoleCtrlHandler(onConsoleEvent, TRUE);
 
   bool announcedWaiting = false;
-  for (;;) {
+  while (!g_shutdown) {
     bool connected = false;
     const std::vector<int> ids = watcher.devices();
     for (int id : ids) {
@@ -313,4 +456,7 @@ int main(int argc, char** argv) {
       Sleep(500);
     }
   }
+  std::fflush(stdout);
+  SetEvent(g_finished);
+  ExitProcess(0);  // the key and USB threads are still running
 }
